@@ -6,6 +6,7 @@
 
 #include "solver.h"
 #include "solver_factory.h"
+#include "solver_test_orders.h"
 
 #ifdef COMPILE_SEM
 
@@ -46,13 +47,13 @@ void AppendPhysics(std::vector<SolverTestParams>& params, utils::enums::physicTy
 std::vector<SolverTestParams> CompiledPhysicsMatrix() {
   std::vector<SolverTestParams> params;
 #ifdef COMPILE_ACOUSTIC
-  AppendPhysics(params, utils::enums::physicType::kAcoustic, 1);
+  AppendPhysics(params, utils::enums::physicType::kAcoustic, test_utils::kMinCompiledOrder);
 #endif
 #ifdef COMPILE_ELASTIC
-  AppendPhysics(params, utils::enums::physicType::kElastic, 2);
+  AppendPhysics(params, utils::enums::physicType::kElastic, test_utils::kMinCompiledOrder);
 #endif
 #ifdef COMPILE_ACOUSTOELASTIC
-  AppendPhysics(params, utils::enums::physicType::kAcoustoElastic, 1);
+  AppendPhysics(params, utils::enums::physicType::kAcoustoElastic, test_utils::kMinCompiledOrder);
 #endif
   return params;
 }
@@ -69,7 +70,7 @@ TEST_F(SolverFactoryErrorTest, ThrowsOnUnknownPhysics) {
   auto unknownPhysic = static_cast<utils::enums::physicType>(99);
   EXPECT_THROW(
       createSolver(utils::enums::methodType::kSem, utils::enums::implemType::kMakutu, utils::enums::meshType::kStruct,
-                   utils::enums::modelLocationType::kOnNodes, unknownPhysic, 1),
+                   utils::enums::modelLocationType::kOnNodes, unknownPhysic, test_utils::kMinCompiledOrder),
       std::runtime_error);
 }
 
@@ -85,7 +86,7 @@ TEST_F(SolverFactoryErrorTest, ThrowsOnInvalidPolynomialOrder) {
 TEST_F(SolverFactoryErrorTest, ThrowsOnUnsupportedMethodOrImpl) {
   auto unsupportedMethod = static_cast<utils::enums::methodType>(99);
   EXPECT_THROW(createSolver(unsupportedMethod, utils::enums::implemType::kMakutu, utils::enums::meshType::kStruct,
-                            utils::enums::modelLocationType::kOnNodes, utils::enums::physicType::kAcoustic, 1),
+                            utils::enums::modelLocationType::kOnNodes, utils::enums::physicType::kAcoustic, test_utils::kMinCompiledOrder),
                std::runtime_error);
 }
 
@@ -93,7 +94,7 @@ TEST_F(SolverFactoryErrorTest, ThrowsOnUnsupportedMethodOrImpl) {
 TEST_F(SolverFactoryErrorTest, ThrowsOnUnknownImplTypeForSem) {
   auto unknownImpl = static_cast<utils::enums::implemType>(99);
   EXPECT_THROW(createSolver(utils::enums::methodType::kSem, unknownImpl, utils::enums::meshType::kStruct,
-                            utils::enums::modelLocationType::kOnNodes, utils::enums::physicType::kAcoustic, 1),
+                            utils::enums::modelLocationType::kOnNodes, utils::enums::physicType::kAcoustic, test_utils::kMinCompiledOrder),
                std::runtime_error);
 }
 
@@ -103,7 +104,7 @@ TEST_F(SolverFactoryErrorTest, ThrowsOnUnknownImplTypeForSem) {
 TEST_F(SolverFactoryErrorTest, BaseClassOptionalHooksAreNoOps) {
   auto s =
       createSolver(utils::enums::methodType::kSem, utils::enums::implemType::kMakutu, utils::enums::meshType::kStruct,
-                   utils::enums::modelLocationType::kOnNodes, utils::enums::physicType::kAcoustic, 1);
+                   utils::enums::modelLocationType::kOnNodes, utils::enums::physicType::kAcoustic, test_utils::kMinCompiledOrder);
   ASSERT_NE(s, nullptr);
 
   EXPECT_NO_THROW(s->setZBoundary(0.f));
@@ -124,7 +125,7 @@ TEST_F(SolverFactoryErrorTest, ThrowsOnPhysicsNotCompiled) {
 #endif
   EXPECT_THROW(
       createSolver(utils::enums::methodType::kSem, utils::enums::implemType::kMakutu, utils::enums::meshType::kStruct,
-                   utils::enums::modelLocationType::kOnNodes, missing, 1),
+                   utils::enums::modelLocationType::kOnNodes, missing, test_utils::kMinCompiledOrder),
       std::runtime_error);
 }
 #endif

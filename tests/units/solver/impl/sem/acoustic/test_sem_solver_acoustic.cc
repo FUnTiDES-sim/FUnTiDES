@@ -22,6 +22,7 @@
 #include "sem_solver.h"
 #include "sem_solver_data.h"
 #include "solver_factory.h"
+#include "solver_test_orders.h"
 #include "wavefield_acoustic.h"
 
 #ifdef COMPILE_SEM
@@ -45,6 +46,7 @@ class SemSolverAcousticTest : public ::testing::TestWithParam<AcousticSolverOrde
  protected:
   void SetUp() override {
     int order = GetParam().order;
+    SKIP_IF_ORDER_NOT_COMPILED(order);
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
 
@@ -280,6 +282,7 @@ TEST_P(SemSolverAcousticTest, OutputSolutionValuesDoesNotCrash) {
 class SemSolverAcousticOnNodesTest : public ::testing::Test {
  protected:
   void SetUp() override {
+    SKIP_IF_ORDER_NOT_COMPILED(1);
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
     model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, true, false);
@@ -346,6 +349,7 @@ TEST_F(SemSolverAcousticOnNodesTest, MassMatrixAllPositive) {
 class SemSolverAcousticSpongeTest : public ::testing::Test {
  protected:
   void SetUp() override {
+    SKIP_IF_ORDER_NOT_COMPILED(1);
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
     model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, false, false);
@@ -414,6 +418,7 @@ TEST_F(SemSolverAcousticSpongeTest, SpongeWithSurfaceFlagDoesNotCrash) {
 class SemSolverAcousticAttenuationTest : public ::testing::Test {
  protected:
   void SetUp() override {
+    SKIP_IF_ORDER_NOT_COMPILED(1);
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
     model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, false, false);

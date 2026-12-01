@@ -28,6 +28,7 @@
 #include "sem_solver_data.h"
 #include "solver_factory.h"
 #include "wavefield_acoustic.h"
+#include "solver_test_orders.h"
 #include "wavefield_elastic.h"
 
 #ifdef COMPILE_SEM
@@ -101,6 +102,7 @@ static void setImpulseSource(vectorReal& field, int numNodes, float amplitude) {
 // TEST: setSLSAttenuation stores parameters correctly
 // ======================================================================
 TEST(AttenuationSetup, SetSLSAttenuationStoresParameters) {
+  SKIP_IF_ORDER_NOT_COMPILED(1);
   auto solver = solver_factory::createSolver(
       utils::enums::methodType::kSem, utils::enums::implemType::kMakutu, utils::enums::meshType::kStruct,
       utils::enums::modelLocationType::kOnElements, utils::enums::physicType::kAcoustic, 1);
@@ -118,6 +120,7 @@ TEST(AttenuationSetup, SetSLSAttenuationStoresParameters) {
 // TEST: setSLSAttenuation with empty frequencies disables attenuation
 // ======================================================================
 TEST(AttenuationSetup, EmptyFrequenciesDisablesAttenuation) {
+  SKIP_IF_ORDER_NOT_COMPILED(1);
   auto solver = solver_factory::createSolver(
       utils::enums::methodType::kSem, utils::enums::implemType::kMakutu, utils::enums::meshType::kStruct,
       utils::enums::modelLocationType::kOnElements, utils::enums::physicType::kAcoustic, 1);
@@ -139,6 +142,7 @@ TEST(AttenuationSetup, EmptyFrequenciesDisablesAttenuation) {
 // TEST: setSLSAttenuation rejects mismatched coefficient sizes
 // ======================================================================
 TEST(AttenuationSetup, MismatchedCoefficientsThrows) {
+  SKIP_IF_ORDER_NOT_COMPILED(1);
   auto solver = solver_factory::createSolver(
       utils::enums::methodType::kSem, utils::enums::implemType::kMakutu, utils::enums::meshType::kStruct,
       utils::enums::modelLocationType::kOnElements, utils::enums::physicType::kAcoustic, 1);
@@ -153,6 +157,7 @@ TEST(AttenuationSetup, MismatchedCoefficientsThrows) {
 // TEST: computeFEInit with attenuation allocates arrays and runs
 // ======================================================================
 TEST(AttenuationInit, ComputeFEInitWithAttenuationRuns) {
+  SKIP_IF_ORDER_NOT_COMPILED(1);
   auto solver = solver_factory::createSolver(
       utils::enums::methodType::kSem, utils::enums::implemType::kMakutu, utils::enums::meshType::kStruct,
       utils::enums::modelLocationType::kOnElements, utils::enums::physicType::kAcoustic, 1);
@@ -216,6 +221,7 @@ static float runAcousticSimulation(std::shared_ptr<model::ModelApi<float, int>> 
 // ======================================================================
 TEST(AttenuationAcoustic, AttenuationDecaysAmplitude) {
   const int order = 1;
+  SKIP_IF_ORDER_NOT_COMPILED(order);
   const int numTimeSteps = 500;
   const float dt = 0.001f;
 
@@ -247,6 +253,7 @@ TEST(AttenuationAcoustic, AttenuationDecaysAmplitude) {
 // ======================================================================
 TEST(AttenuationAcoustic, NoNanOrInfWithAttenuation) {
   const int order = 1;
+  SKIP_IF_ORDER_NOT_COMPILED(order);
   auto mesh = buildSmallMesh(order, false);
   mesh->setQualityFactors(50.0f, 50.0f);
   int numNodes = mesh->getNumberOfNodes();
@@ -298,6 +305,7 @@ TEST(AttenuationAcoustic, NoNanOrInfWithAttenuation) {
 // ======================================================================
 TEST(AttenuationElastic, AttenuationDecaysAmplitude) {
   const int order = 1;
+  SKIP_IF_ORDER_NOT_COMPILED(order);
   const int numTimeSteps = 1000;
 
   auto mesh_no_att = buildSmallMesh(order, true);
@@ -412,6 +420,7 @@ TEST(AttenuationElastic, AttenuationDecaysAmplitude) {
 // ======================================================================
 TEST(AttenuationElastic, NoNanOrInfWithAttenuation) {
   const int order = 1;
+  SKIP_IF_ORDER_NOT_COMPILED(order);
   auto mesh = buildSmallMesh(order, true);
   mesh->setQualityFactors(50.0f, 30.0f);
   int numNodes = mesh->getNumberOfNodes();
@@ -476,6 +485,7 @@ TEST(AttenuationElastic, NoNanOrInfWithAttenuation) {
 // ======================================================================
 TEST(AttenuationAcoustic, ComputeOneStepWithAttenuation) {
   const int order = 1;
+  SKIP_IF_ORDER_NOT_COMPILED(order);
   auto mesh = buildSmallMesh(order, false);
   mesh->setQualityFactors(50.0f, 50.0f);
   int numNodes = mesh->getNumberOfNodes();
@@ -528,6 +538,7 @@ TEST(AttenuationAcoustic, ComputeOneStepWithAttenuation) {
 // ======================================================================
 TEST(AttenuationAcoustic, MoreMechanismsChangeWavefield) {
   const int order = 1;
+  SKIP_IF_ORDER_NOT_COMPILED(order);
   const int numTimeSteps = 200;
   const float dt = 0.001f;
 
@@ -561,6 +572,7 @@ TEST(AttenuationAcoustic, MoreMechanismsChangeWavefield) {
 // ======================================================================
 TEST(AttenuationAcousticHighOrder, Order2DecaysAmplitude) {
   const int order = 2;
+  SKIP_IF_ORDER_NOT_COMPILED(order);
   const int numTimeSteps = 500;
   const float dt = 0.0005f;  // smaller dt for higher order stability
 
@@ -586,6 +598,7 @@ TEST(AttenuationAcousticHighOrder, Order2DecaysAmplitude) {
 // ======================================================================
 TEST(AttenuationElasticHighOrder, Order2DecaysAmplitude) {
   const int order = 2;
+  SKIP_IF_ORDER_NOT_COMPILED(order);
   const int numTimeSteps = 500;
   const float dt = 0.0005f;
 
@@ -701,6 +714,7 @@ TEST(AttenuationElasticHighOrder, Order2DecaysAmplitude) {
 // ======================================================================
 TEST(AttenuationAcousticHighOrder, Order3DecaysAmplitude) {
   const int order = 3;
+  SKIP_IF_ORDER_NOT_COMPILED(order);
   const int numTimeSteps = 500;
   const float dt = 0.001f;  // CFL-safe (dt_max ~ 0.018 for order 3)
 
@@ -726,6 +740,7 @@ TEST(AttenuationAcousticHighOrder, Order3DecaysAmplitude) {
 // ======================================================================
 TEST(AttenuationAcousticHighOrder, Order2NoNanOrInf) {
   const int order = 2;
+  SKIP_IF_ORDER_NOT_COMPILED(order);
   auto mesh = buildSmallMesh(order, false);
   mesh->setQualityFactors(50.0f, 50.0f);
   int numNodes = mesh->getNumberOfNodes();
@@ -776,6 +791,7 @@ TEST(AttenuationAcousticHighOrder, Order2NoNanOrInf) {
 // ======================================================================
 TEST(AttenuationElasticHighOrder, Order3NoNanOrInf) {
   const int order = 3;
+  SKIP_IF_ORDER_NOT_COMPILED(order);
   auto mesh = buildSmallMesh(order, true);
   mesh->setQualityFactors(30.0f, 20.0f);
   int numNodes = mesh->getNumberOfNodes();

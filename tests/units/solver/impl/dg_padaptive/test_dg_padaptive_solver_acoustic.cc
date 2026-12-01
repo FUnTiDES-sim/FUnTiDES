@@ -1,6 +1,6 @@
 /**
  * @file test_dg_padaptive_solver_acoustic.cc
- * @brief Integration and kernel tests for DGPAdaptiveSolver (acoustic, ORDER_MIN=1, ORDER_MAX=2).
+ * @brief Integration and kernel tests for DGPAdaptiveSolver (acoustic, lowest compiled ORDER_MIN < ORDER_MAX pair).
  *
  * The solver is directly instantiated with ModelStruct<float,int,ORDER_MAX> so all
  * template specialisations in dg_padaptive_solver_impl.h are exercised without going
@@ -28,6 +28,7 @@
 #include "dg_padaptive_solver_data.h"
 #include "dg_padaptive_solver_impl.h"
 #include "model_struct.h"
+#include "solver_test_orders.h"
 
 namespace solver {
 namespace test {
@@ -37,13 +38,13 @@ using test_utils::setAt;
 using test_utils::toHost;
 
 // ============================================================
-// Type aliases for ORDER_Max=2 DG p-adaptive acoustic solver on structured mesh
+// Type aliases for the DG p-adaptive acoustic solver on structured mesh, at the lowest compiled order pair
 // ============================================================
 
-static constexpr int kOrder_max = 2;
-static constexpr int kNDof_max = (kOrder_max + 1) * (kOrder_max + 1) * (kOrder_max + 1);  // 27
-static constexpr int kOrder_min = 1;
-static constexpr int kNDof_min = (kOrder_min + 1) * (kOrder_min + 1) * (kOrder_min + 1);  // 8
+static constexpr int kOrder_max = test_utils::kPAdaptiveOrderMax;
+static constexpr int kNDof_max = (kOrder_max + 1) * (kOrder_max + 1) * (kOrder_max + 1);
+static constexpr int kOrder_min = test_utils::kPAdaptiveOrderMin;
+static constexpr int kNDof_min = (kOrder_min + 1) * (kOrder_min + 1) * (kOrder_min + 1);
 
 using MeshType = model::ModelStruct<float, int, kOrder_max>;
 using DGPAdaptiveSolverT = DGPAdaptiveSolver<kOrder_min, kOrder_max, IntegralTypeSelector, IntegralType::MAKUTU,
@@ -61,7 +62,7 @@ class DGPAdaptiveSolverAcousticTest : public ::testing::Test {
                                                                   0.0f);  // default parameters from the builder
     mesh_ = builder.getModel(false);
     nElem_ = mesh_->getNumberOfElements();  // 8 here
-    nNode_ = mesh_->getNumberOfNodes();     // 27 here
+    nNode_ = mesh_->getNumberOfNodes();
     solver_.computeFEInit(*mesh_, {0.0f, 0.0f, 0.0f}, false, 0.0f);
   }
 
@@ -155,9 +156,10 @@ TEST_F(DGPAdaptiveSolverAcousticTest, SetElementTagsOverridesZThreshold) {
 }
 
 TEST_F(DGPAdaptiveSolverAcousticTest, ComputeFEInit_IncompatibleMeshThrows) {
-  // A ModelStruct<float,int,3> is a different C++ type from ModelStruct<float,int,2>.
+  // A ModelStruct of another order is a different C++ type from the solver's mesh type.
   // The dynamic_cast in computeFEInit must fail and throw.
-  model::CartesianStructBuilder<float, int, 3> builder2(2, 2000.0f, 2, 2000.0f, 2, 2000.0f, false, false, 0.0, 0.0, 0.0,
+  constexpr int kOtherOrder = (kOrder_max == 1) ? 2 : 1;
+  model::CartesianStructBuilder<float, int, kOtherOrder> builder2(2, 2000.0f, 2, 2000.0f, 2, 2000.0f, false, false, 0.0, 0.0, 0.0,
                                                         -1.0, -1.0, -1.0, 0.0, 0.0, 0.0, false,
                                                         0.0f);  // default parameters from the builder
   auto mesh2 = builder2.getModel(false);
