@@ -4,7 +4,7 @@
 # one file per ordered pair instead of one per order.
 add_solver_instantiations(
     PHYSIC acoustic
-    MAX_ORDER TARGET_SOLVER_ACOUSTIC_ORDER
+    ORDER_LIST TARGET_SOLVER_ORDER_LIST
     FILE_PREFIX DGPADAPTIVEQ
     ORDER_PAIRS
 )

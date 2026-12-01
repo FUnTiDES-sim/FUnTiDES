@@ -196,7 +196,7 @@ template <auto ImplTag>
 std::unique_ptr<Solver> makeDgSolver(int order, utils::enums::meshType mesh,
                                      utils::enums::modelLocationType modelLocation, utils::enums::physicType physic) {
   bool const isModelOnNodes = (modelLocation == utils::enums::modelLocationType::kOnNodes);
-  return orderDispatch<MAX_DG_SOLVER_ACOUSTIC_ORDER>(order, [&](auto orderIC) {
+  return orderDispatchList<FUNTIDES_SOLVER_ORDERS>(order, [&](auto orderIC) {
     return makeDgSolverForOrder<ImplTag, decltype(orderIC)::value>(isModelOnNodes, mesh, physic);
   });
 }
@@ -247,7 +247,7 @@ std::unique_ptr<Solver> makeDgSemSolver(int order, utils::enums::meshType mesh,
                                         utils::enums::modelLocationType modelLocation,
                                         utils::enums::physicType physic) {
   bool const isModelOnNodes = (modelLocation == utils::enums::modelLocationType::kOnNodes);
-  return orderDispatch<MAX_DG_SEM_SOLVER_ACOUSTIC_ORDER>(order, [&](auto orderIC) {
+  return orderDispatchList<FUNTIDES_SOLVER_ORDERS>(order, [&](auto orderIC) {
     return makeDgSemSolverForOrder<ImplTag, decltype(orderIC)::value>(isModelOnNodes, mesh, physic);
   });
 }
@@ -294,8 +294,8 @@ std::unique_ptr<Solver> makeDgPAdaptiveSolverForOrders(bool isModelOnNodes, util
 /**
  * @brief Creates a DG p-adaptive solver, dispatching the runtime orders and mesh type to template arguments.
  *
- * ORDER_MAX is dispatched over [1, MAX_DG_PADAPTIVE_SOLVER_ACOUSTIC_ORDER], then ORDER_MIN over
- * [1, ORDER_MAX - 1]. One explicit instantiation must exist per ordered pair (see
+ * ORDER_MAX and ORDER_MIN are both dispatched over FUNTIDES_SOLVER_ORDERS; only pairs with
+ * ORDER_MIN < ORDER_MAX are instantiated. One explicit instantiation must exist per ordered pair (see
  * generate_padaptive_solver_implementations()).
  *
  * @throws std::runtime_error If the orders or the physics are unsupported.
@@ -305,18 +305,21 @@ std::unique_ptr<Solver> makeDgPAdaptiveSolver(int order_min, int order_max, util
                                               utils::enums::modelLocationType modelLocation,
                                               utils::enums::physicType physic) {
   bool const isModelOnNodes = (modelLocation == utils::enums::modelLocationType::kOnNodes);
-  return orderDispatch<MAX_DG_PADAPTIVE_SOLVER_ACOUSTIC_ORDER>(
+  return orderDispatchList<FUNTIDES_SOLVER_ORDERS>(
       order_max, [&](auto orderMaxIC) -> std::unique_ptr<Solver> {
         constexpr int ORDER_MAX = decltype(orderMaxIC)::value;
-
-        if constexpr (ORDER_MAX > 1) {
-          return orderDispatch<ORDER_MAX - 1>(order_min, [&](auto orderMinIC) {
-            return makeDgPAdaptiveSolverForOrders<ImplTag, decltype(orderMinIC)::value, ORDER_MAX>(isModelOnNodes, mesh,
-                                                                                                   physic);
-          });
-        } else {
-          throw std::runtime_error("DG p-adaptive requires order_max > 1");
-        }
+      
+          return orderDispatchList<FUNTIDES_SOLVER_ORDERS>(
+              order_min, [&](auto orderMinIC) -> std::unique_ptr<Solver> {
+                constexpr int ORDER_MIN = decltype(orderMinIC)::value;
+                if constexpr (ORDER_MIN < ORDER_MAX) {
+                  return makeDgPAdaptiveSolverForOrders<ImplTag, ORDER_MIN, ORDER_MAX>(isModelOnNodes, mesh,
+                                                                                                         physic);
+                }
+                else {
+                  throw std::runtime_error("DG p-adaptive requires order_min < order_max");
+                }
+              });
       });
 }
 #endif
