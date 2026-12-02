@@ -86,7 +86,8 @@ TEST_F(SolverFactoryErrorTest, ThrowsOnInvalidPolynomialOrder) {
 TEST_F(SolverFactoryErrorTest, ThrowsOnUnsupportedMethodOrImpl) {
   auto unsupportedMethod = static_cast<utils::enums::methodType>(99);
   EXPECT_THROW(createSolver(unsupportedMethod, utils::enums::implemType::kMakutu, utils::enums::meshType::kStruct,
-                            utils::enums::modelLocationType::kOnNodes, utils::enums::physicType::kAcoustic, test_utils::kMinCompiledOrder),
+                            utils::enums::modelLocationType::kOnNodes, utils::enums::physicType::kAcoustic,
+                            test_utils::kMinCompiledOrder),
                std::runtime_error);
 }
 
@@ -94,7 +95,8 @@ TEST_F(SolverFactoryErrorTest, ThrowsOnUnsupportedMethodOrImpl) {
 TEST_F(SolverFactoryErrorTest, ThrowsOnUnknownImplTypeForSem) {
   auto unknownImpl = static_cast<utils::enums::implemType>(99);
   EXPECT_THROW(createSolver(utils::enums::methodType::kSem, unknownImpl, utils::enums::meshType::kStruct,
-                            utils::enums::modelLocationType::kOnNodes, utils::enums::physicType::kAcoustic, test_utils::kMinCompiledOrder),
+                            utils::enums::modelLocationType::kOnNodes, utils::enums::physicType::kAcoustic,
+                            test_utils::kMinCompiledOrder),
                std::runtime_error);
 }
 
@@ -102,9 +104,9 @@ TEST_F(SolverFactoryErrorTest, ThrowsOnUnknownImplTypeForSem) {
 /* Covers the no-op default bodies of the Solver base API, i.e. the hooks that
    only some physics/methods override (SEM acoustic overrides none of them) */
 TEST_F(SolverFactoryErrorTest, BaseClassOptionalHooksAreNoOps) {
-  auto s =
-      createSolver(utils::enums::methodType::kSem, utils::enums::implemType::kMakutu, utils::enums::meshType::kStruct,
-                   utils::enums::modelLocationType::kOnNodes, utils::enums::physicType::kAcoustic, test_utils::kMinCompiledOrder);
+  auto s = createSolver(utils::enums::methodType::kSem, utils::enums::implemType::kMakutu,
+                        utils::enums::meshType::kStruct, utils::enums::modelLocationType::kOnNodes,
+                        utils::enums::physicType::kAcoustic, test_utils::kMinCompiledOrder);
   ASSERT_NE(s, nullptr);
 
   EXPECT_NO_THROW(s->setZBoundary(0.f));

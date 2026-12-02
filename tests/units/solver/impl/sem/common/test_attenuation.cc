@@ -27,8 +27,8 @@
 #include "sem_solver.h"
 #include "sem_solver_data.h"
 #include "solver_factory.h"
-#include "wavefield_acoustic.h"
 #include "solver_test_orders.h"
+#include "wavefield_acoustic.h"
 #include "wavefield_elastic.h"
 
 #ifdef COMPILE_SEM

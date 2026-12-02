@@ -50,8 +50,7 @@ inline constexpr int kPAdaptiveOrderMax = (kNumCompiledOrders > 1) ? kCompiledOr
 }  // namespace test_utils
 
 /// Skips the current test (from a test body or a fixture SetUp) when solvers are not compiled for @p order.
-#define SKIP_IF_ORDER_NOT_COMPILED(order)                                              \
-  if (!test_utils::isOrderCompiled(order))                                             \
-  GTEST_SKIP() << "order " << (order) << " not compiled in this build"
+#define SKIP_IF_ORDER_NOT_COMPILED(order) \
+  if (!test_utils::isOrderCompiled(order)) GTEST_SKIP() << "order " << (order) << " not compiled in this build"
 
 #endif  // FUNTIDES_TESTS_UNITS_COMMON_SOLVER_TEST_ORDERS_H_

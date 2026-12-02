@@ -159,9 +159,9 @@ TEST_F(DGPAdaptiveSolverAcousticTest, ComputeFEInit_IncompatibleMeshThrows) {
   // A ModelStruct of another order is a different C++ type from the solver's mesh type.
   // The dynamic_cast in computeFEInit must fail and throw.
   constexpr int kOtherOrder = (kOrder_max == 1) ? 2 : 1;
-  model::CartesianStructBuilder<float, int, kOtherOrder> builder2(2, 2000.0f, 2, 2000.0f, 2, 2000.0f, false, false, 0.0, 0.0, 0.0,
-                                                        -1.0, -1.0, -1.0, 0.0, 0.0, 0.0, false,
-                                                        0.0f);  // default parameters from the builder
+  model::CartesianStructBuilder<float, int, kOtherOrder> builder2(2, 2000.0f, 2, 2000.0f, 2, 2000.0f, false, false, 0.0,
+                                                                  0.0, 0.0, -1.0, -1.0, -1.0, 0.0, 0.0, 0.0, false,
+                                                                  0.0f);  // default parameters from the builder
   auto mesh2 = builder2.getModel(false);
 
   DGPAdaptiveSolverT fresh_solver;

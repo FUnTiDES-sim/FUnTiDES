@@ -83,7 +83,8 @@ std::unique_ptr<Solver> makeSemSolverForMesh(bool isModelOnNodes) {
 
 #ifdef COMPILE_ACOUSTOELASTIC
   if constexpr (PHYSIC == utils::enums::physicType::kAcoustoElastic) {
-    if (isModelOnNodes) return std::make_unique<solver::SEMsolverAcoustoElastic<ORDER, SelectedIntegral, MeshT, true>>();
+    if (isModelOnNodes)
+      return std::make_unique<solver::SEMsolverAcoustoElastic<ORDER, SelectedIntegral, MeshT, true>>();
     return std::make_unique<solver::SEMsolverAcoustoElastic<ORDER, SelectedIntegral, MeshT, false>>();
   } else
 #endif
@@ -143,8 +144,7 @@ std::unique_ptr<Solver> makeSemSolver(int order, utils::enums::meshType mesh,
             isModelOnNodes, mesh);
       });
 #else
-      throw std::runtime_error(
-          "SEM: acousto-elastic physics not compiled in this build (COMPILE_ACOUSTOELASTIC=OFF)");
+      throw std::runtime_error("SEM: acousto-elastic physics not compiled in this build (COMPILE_ACOUSTOELASTIC=OFF)");
 #endif
     default:
       throw std::runtime_error("Unknown physics type");
@@ -305,22 +305,18 @@ std::unique_ptr<Solver> makeDgPAdaptiveSolver(int order_min, int order_max, util
                                               utils::enums::modelLocationType modelLocation,
                                               utils::enums::physicType physic) {
   bool const isModelOnNodes = (modelLocation == utils::enums::modelLocationType::kOnNodes);
-  return orderDispatchList<FUNTIDES_SOLVER_ORDERS>(
-      order_max, [&](auto orderMaxIC) -> std::unique_ptr<Solver> {
-        constexpr int ORDER_MAX = decltype(orderMaxIC)::value;
-      
-          return orderDispatchList<FUNTIDES_SOLVER_ORDERS>(
-              order_min, [&](auto orderMinIC) -> std::unique_ptr<Solver> {
-                constexpr int ORDER_MIN = decltype(orderMinIC)::value;
-                if constexpr (ORDER_MIN < ORDER_MAX) {
-                  return makeDgPAdaptiveSolverForOrders<ImplTag, ORDER_MIN, ORDER_MAX>(isModelOnNodes, mesh,
-                                                                                                         physic);
-                }
-                else {
-                  throw std::runtime_error("DG p-adaptive requires order_min < order_max");
-                }
-              });
-      });
+  return orderDispatchList<FUNTIDES_SOLVER_ORDERS>(order_max, [&](auto orderMaxIC) -> std::unique_ptr<Solver> {
+    constexpr int ORDER_MAX = decltype(orderMaxIC)::value;
+
+    return orderDispatchList<FUNTIDES_SOLVER_ORDERS>(order_min, [&](auto orderMinIC) -> std::unique_ptr<Solver> {
+      constexpr int ORDER_MIN = decltype(orderMinIC)::value;
+      if constexpr (ORDER_MIN < ORDER_MAX) {
+        return makeDgPAdaptiveSolverForOrders<ImplTag, ORDER_MIN, ORDER_MAX>(isModelOnNodes, mesh, physic);
+      } else {
+        throw std::runtime_error("DG p-adaptive requires order_min < order_max");
+      }
+    });
+  });
 }
 #endif
 
