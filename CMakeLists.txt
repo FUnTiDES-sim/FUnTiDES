@@ -18,9 +18,9 @@ include(cmake/ProxyConfig.cmake)    # This must go *before* other configurations
 include(cmake/GenerateVariables.cmake)
 include(cmake/PywrapConfig.cmake)   # This must go *before* kokkos configuration
 include(cmake/MPIConfig.cmake)
-if(ENABLE_TESTS)
+if(FUNTIDES_ENABLE_TESTS)
+  include(cmake/GoogleBenchConfig.cmake)  # Fails fast if benchmark is missing, before the GoogleTest download
   include(cmake/GoogleTestConfig.cmake)
-  include(cmake/GoogleBenchConfig.cmake)
 endif()
 
 #--------------------------------------------------------
@@ -29,7 +29,7 @@ endif()
 include(cmake/KokkosUtils.cmake)
 include(cmake/ProxyUtils.cmake)
 include(cmake/PywrapUtils.cmake)
-if(ENABLE_TESTS)
+if(FUNTIDES_ENABLE_TESTS)
   include(cmake/GoogleBenchUtils.cmake)
   include(cmake/GoogleTestUtils.cmake)
 endif()
@@ -38,7 +38,7 @@ endif()
 # Subdirectories
 #--------------------------------------------------------
 add_subdirectory(src)
-if(ENABLE_TESTS)
+if(FUNTIDES_ENABLE_TESTS)
   add_subdirectory(tests)
 endif()
 

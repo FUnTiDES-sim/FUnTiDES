@@ -18,7 +18,7 @@ regex = 'project\(funtides VERSION (?P<value>[0-9.]+)'
 
 [tool.scikit-build]
 cmake.build-type="Release"
-cmake.define={ENABLE_PYWRAP= 'ON', MAX_SOLVER_ORDER='3', MAX_DIFFERENTIATOR_ORDER='2', ENABLE_TESTS= 'OFF'}
+cmake.define={ENABLE_PYWRAP= 'ON', MAX_SOLVER_ORDER='3', MAX_DIFFERENTIATOR_ORDER='2', FUNTIDES_ENABLE_TESTS= 'OFF'}
 build-dir= "build-pip/{wheel_tag}"
 install.components= ["python"]
 wheel.packages = []
