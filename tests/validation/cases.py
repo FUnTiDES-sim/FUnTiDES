@@ -43,8 +43,10 @@ DT = 0.001
 DG_CFL = {1: 0.15, 2: 0.2, 3: 0.2}
 VP = 1500.0
 TIME_MAX = 0.7
-# The element count per direction is chosen so that every order keeps the same number of nodes per
-# direction. The DG fields are stored per element, without shared nodes, hence the coarser mesh.
+# The element count per direction is NODES_PER_DIRECTION // (order + 1), so that every order keeps about
+# the same number of element-local nodes per direction. DG stores its fields per element, so this is its
+# actual node count (300). SEM shares the nodes between neighbor elements and gets elements * order + 1
+# instead (201, 267 and 301 for orders 1, 2 and 3), hence its finer mesh.
 NODES_PER_DIRECTION = {"sem": 400, "dg": 300, "dgsem": 300, "dgpadaptive": 300}
 
 METHODS = ("sem", "dg", "dgsem", "dgpadaptive")

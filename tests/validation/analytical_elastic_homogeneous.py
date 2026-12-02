@@ -39,31 +39,7 @@ import argparse
 
 import numpy as np
 
-
-def evaluate_ricker(time_n, f0, order, tpeak):
-    """Bit-for-bit port of SolverUtils::evaluateRicker (src/acquisition/include/source_time_function.h)."""
-    time_n = np.asarray(time_n, dtype=np.float64)
-    pulse = np.zeros_like(time_n)
-    mask = (time_n > -0.9 * tpeak) & (time_n < 2.9 * tpeak)
-
-    lam = (f0 * np.pi) ** 2
-    t1 = time_n[mask] - tpeak
-
-    if order == 4:
-        val = (4.0 * lam * lam * (3.0 - 12.0 * lam * t1**2 + 4.0 * lam * lam * t1**4) * np.exp(-lam * t1**2))
-    elif order == 3:
-        val = 4.0 * lam * lam * t1 * (3.0 - 2.0 * lam * t1**2) * np.exp(-lam * t1**2)
-    elif order == 2:
-        val = 2.0 * lam * (2.0 * lam * t1**2 - 1.0) * np.exp(-lam * t1**2)
-    elif order == 1:
-        val = -2.0 * lam * t1 * np.exp(-lam * t1**2)
-    elif order == 0:
-        val = -t1 * np.exp(-2.0 * lam * t1**2)
-    else:
-        raise ValueError("ricker order must be 0..4")
-
-    pulse[mask] = val
-    return pulse
+from analytical_acoustic_homogeneous import evaluate_ricker
 
 
 def analytical_displacement(t, src, rcv, f0, order, tpeak, vp, rho, vs, terms="all"):

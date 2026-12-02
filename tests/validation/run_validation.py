@@ -126,7 +126,11 @@ def main():
     if args.dg_cfl is not None:
         cases.DG_CFL = {o: args.dg_cfl for o in cases.ORDERS}
     selected = select_cases(args)
-    if args.list or not selected:
+    if not selected:
+        print("no validation case matches the selection; run with --list and no filter to see them all",
+              file=sys.stderr)
+        return 2
+    if args.list:
         for c in selected:
             print(c.name)
         return 0

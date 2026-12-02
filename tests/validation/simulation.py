@@ -24,9 +24,12 @@ STRUCT_BUILDERS = {
 
 def default_memspace():
     """Memory space and layout matching the views the bindings were compiled for."""
-    doc = Solver.WavefieldAcoustic.__init__.__doc__ or ""
-    if "CudaUVMSpace" in doc or "CudaSpace" in doc:
+    # RhsAcoustic is bound whatever the compiled methods, unlike WavefieldAcoustic (SEM only).
+    doc = Solver.RhsAcoustic.__init__.__doc__ or ""
+    if "CudaUVMSpace" in doc:
         return kokkos.CudaUVMSpace, kokkos.LayoutLeft
+    if "CudaSpace" in doc:
+        return kokkos.CudaSpace, kokkos.LayoutLeft
     return kokkos.HostSpace, kokkos.LayoutRight
 
 
@@ -86,10 +89,31 @@ def _allocator(memspace, layout):
 
     def alloc(shape, values=None, dtype=kokkos.float32):
         view = kokkos.array(list(shape), dtype=dtype, space=memspace, layout=layout)
-        np.array(view, copy=False)[...] = 0 if values is None else values
+        # The view may live in device memory: fill a host mirror, then copy it over.
+        mirror = kokkos.create_mirror_view(view)
+        np.array(mirror, copy=False)[...] = 0 if values is None else values
+        kokkos.deep_copy(view, mirror)
         return view
 
     return alloc
+
+
+def _host_reader(like, extract):
+    """
+    Returns read(view): extract applied to a host copy of view, which has the type and shape of like.
+
+    The host copy is one buffer reused at every call. It comes from create_mirror and not
+    create_mirror_view: on host-accessible memory the latter returns the view itself, and the copy
+    would then overwrite like with the content of another field.
+    """
+    mirror = kokkos.create_mirror(like, copy=False)
+    host = np.array(mirror, copy=False)
+
+    def read(view):
+        kokkos.deep_copy(mirror, view)
+        return extract(host)
+
+    return read
 
 
 def _locate(model, case, point):
@@ -145,6 +169,7 @@ def _time_loop_sem(case, model, solver, source, receiver, wavelet, alloc):
         data = Solver.SEMsolverDataAcoustic(wavefield, rhs)
 
     rcv_nodes = element_nodes(model, receiver[0], case.order)
+    read = _host_reader(fields[0], lambda field: field[rcv_nodes] @ receiver[1])
     trace = np.zeros((case.n_samples, n_fields))
     for k in range(case.n_samples):
         solver.compute_forces(case.dt, k, data)
@@ -152,8 +177,7 @@ def _time_loop_sem(case, model, solver, source, receiver, wavelet, alloc):
         # The update writes the new field into the previous-field buffer: read it once swapped.
         data.swap_wavefields()
         for c in range(n_fields):
-            field = np.array(data.get_current_field(c), copy=False)
-            trace[k, c] = field[rcv_nodes] @ receiver[1]
+            trace[k, c] = read(data.get_current_field(c))
     return trace
 
 
@@ -178,9 +202,9 @@ def _alternating_loop(case, solver, data, buffers, read):
     return trace
 
 
-def _dg_reader(receiver):
+def _dg_reader(like, receiver):
     element, weights = receiver
-    return lambda field: field[element, :] @ weights
+    return _host_reader(like, lambda field: field[element, :] @ weights)
 
 
 def _time_loop_dg(case, model, solver, source, receiver, wavelet, alloc):
@@ -192,8 +216,7 @@ def _time_loop_dg(case, model, solver, source, receiver, wavelet, alloc):
     wavefield = Solver.DGWavefieldAcoustic(prev, curr)
     rhs = Solver.RhsAcoustic(rhs_term, rhs_element, rhs_weights)
     data = Solver.DGsolverDataAcoustic(wavefield, rhs)
-    buffers = (np.array(prev, copy=False), np.array(curr, copy=False))
-    return _alternating_loop(case, solver, data, buffers, _dg_reader(receiver))
+    return _alternating_loop(case, solver, data, (prev, curr), _dg_reader(prev, receiver))
 
 
 def _time_loop_dgsem(case, model, solver, source, receiver, wavelet, alloc):
@@ -210,12 +233,12 @@ def _time_loop_dgsem(case, model, solver, source, receiver, wavelet, alloc):
     data = Solver.DGSEMsolverData(wavefield, rhs)
 
     if case.in_lower_domain(case.receiver):
-        buffers = (np.array(dg_prev, copy=False), np.array(dg_curr, copy=False))
-        read = _dg_reader(receiver)
+        buffers = (dg_prev, dg_curr)
+        read = _dg_reader(dg_prev, receiver)
     else:
-        buffers = (np.array(sem_prev, copy=False), np.array(sem_curr, copy=False))
+        buffers = (sem_prev, sem_curr)
         rcv_nodes = element_nodes(model, receiver[0], case.order)
-        read = lambda field: field[rcv_nodes] @ receiver[1]
+        read = _host_reader(sem_prev, lambda field: field[rcv_nodes] @ receiver[1])
     return _alternating_loop(case, solver, data, buffers, read)
 
 
@@ -235,7 +258,7 @@ def _time_loop_dgpadaptive(case, model, solver, source, receiver, wavelet, alloc
     data = Solver.DGPAdaptiveSolverData(wavefield, rhs)
 
     if case.in_lower_domain(case.receiver):
-        buffers = (np.array(pmin_prev, copy=False), np.array(pmin_curr, copy=False))
+        buffers = (pmin_prev, pmin_curr)
     else:
-        buffers = (np.array(pmax_prev, copy=False), np.array(pmax_curr, copy=False))
-    return _alternating_loop(case, solver, data, buffers, _dg_reader(receiver))
+        buffers = (pmax_prev, pmax_curr)
+    return _alternating_loop(case, solver, data, buffers, _dg_reader(buffers[0], receiver))
