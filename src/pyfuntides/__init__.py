@@ -1,6 +1,4 @@
-from importlib.metadata import version
-
-__version__ = version("pyfuntides")
+from pyfuntides._build_info import VERSION as __version__
 
 from pyfuntides import model,solver,gradient,io
 

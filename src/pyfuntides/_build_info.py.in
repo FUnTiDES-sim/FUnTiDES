@@ -2,7 +2,9 @@
 
 def _on(value):
     return value.upper() in ("ON","YES","Y","TRUE","1")
+    
 
+VERSION = "@PROJECT_VERSION@"
 
 MAX_SOLVER_ORDER = int("@MAX_SOLVER_ORDER@")
 MAX_DIFFERENTIATOR_ORDER = int("@MAX_DIFFERENTIATOR_ORDER@")
