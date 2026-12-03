@@ -66,9 +66,9 @@ void bind_gradient_data_elastic(py::module_& m) {
   py::class_<GradientDataElastic, Differentiator::DataStruct, std::shared_ptr<GradientDataElastic>>(
       m, "GradientDataElastic")
       .def(py::init<const WavefieldViewForwardElastic&, const WavefieldViewBackwardElastic&, const GradientElastic&,
-                    int, int>(),
+                    int, int, bool>(),
            py::arg("fwd"), py::arg("bwd"), py::arg("gradient"), py::arg("first_element") = 0,
-           py::arg("last_element") = -1)
+           py::arg("last_element") = -1, py::arg("tti") = false)
       .def("print", &GradientDataElastic::print);
 }
 

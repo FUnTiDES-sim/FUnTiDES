@@ -664,5 +664,170 @@ TYPED_TEST(DifferentiatorElasticNodeUnstructTest, TimeLevelsMatchPrecomputedDt2)
   EXPECT_FLOAT_EQ(this->sumGradMu(), mu);
 }
 
+// --- TTI mode ---
+
+// Reference coordinate in [0, 1] of the i-th GLL node of an order-ORDER element (order 3 is not equispaced).
+static float gll01(int order, int i) {
+  if (order == 3 && (i == 1 || i == 2)) return 0.5f + (i == 1 ? -1.0f : 1.0f) * 0.5f / std::sqrt(5.0f);
+  return static_cast<float>(i) / order;
+}
+
+// Unit cube with the model on nodes; vp, vs, rho vary from node to node, Thomsen parameters and angles as given.
+template <int ORDER>
+static model::ModelUnstruct<float, int> makeUnstructMeshWithNodalModel(float delta, float epsilon, float gamma,
+                                                                       float theta, float phi, bool vary = true) {
+  constexpr int npe = (ORDER + 1) * (ORDER + 1) * (ORDER + 1);
+  model::ModelUnstructData<float, int> data;
+  data.order_ = ORDER;
+  data.n_element_ = 1;
+  data.n_node_ = npe;
+  data.lx_ = data.ly_ = data.lz_ = 1.0f;
+  data.isModelOnNodes_ = true;
+  data.isElastic_ = true;
+  data.global_node_index_ = allocateArray2D<dualArrayInt>(1, npe, "gni");
+  data.nodes_coords_x_ = allocateVector<dualVectorReal>(npe, "cx");
+  data.nodes_coords_y_ = allocateVector<dualVectorReal>(npe, "cy");
+  data.nodes_coords_z_ = allocateVector<dualVectorReal>(npe, "cz");
+  auto nodal = [&](dualVectorReal& v, const char* name) { v = allocateVector<dualVectorReal>(npe, name); };
+  nodal(data.model_vp_node_, "vp");
+  nodal(data.model_vs_node_, "vs");
+  nodal(data.model_rho_node_, "rho");
+  nodal(data.model_delta_node_, "delta");
+  nodal(data.model_epsilon_node_, "epsilon");
+  nodal(data.model_gamma_node_, "gamma");
+  nodal(data.model_theta_node_, "theta");
+  nodal(data.model_phi_node_, "phi");
+  for (int lDof = 0; lDof < npe; ++lDof) {
+    data.global_node_index_.view_host()(0, lDof) = lDof;
+    int k = lDof / ((ORDER + 1) * (ORDER + 1));
+    int j = (lDof / (ORDER + 1)) % (ORDER + 1);
+    int i = lDof % (ORDER + 1);
+    data.nodes_coords_x_.view_host()(lDof) = static_cast<float>(i) / ORDER;
+    data.nodes_coords_y_.view_host()(lDof) = static_cast<float>(j) / ORDER;
+    data.nodes_coords_z_.view_host()(lDof) = static_cast<float>(k) / ORDER;
+    data.model_vp_node_.view_host()(lDof) = 3000.0f + (vary ? 37.0f * lDof : 0.0f);
+    data.model_vs_node_.view_host()(lDof) = 1500.0f - (vary ? 11.0f * lDof : 0.0f);
+    data.model_rho_node_.view_host()(lDof) = 2.2f + (vary ? 0.013f * lDof : 0.0f);
+    data.model_delta_node_.view_host()(lDof) = delta;
+    data.model_epsilon_node_.view_host()(lDof) = epsilon;
+    data.model_gamma_node_.view_host()(lDof) = gamma;
+    data.model_theta_node_.view_host()(lDof) = theta;
+    data.model_phi_node_.view_host()(lDof) = phi;
+  }
+  return model::ModelUnstruct<float, int>(data);
+}
+
+TYPED_TEST(DifferentiatorElasticNodeUnstructTest, TtiModeOnIsotropicModelEqualsTheLameChainRule) {
+  float const dt = 0.5f;
+  vectorReal prev[3], prevprev[3];
+  fillTimeLevels({this->ux_fwd, this->uy_fwd, this->uz_fwd}, {this->ux_adj, this->uy_adj, this->uz_adj},
+                 {this->ux_dt2, this->uy_dt2, this->uz_dt2}, TestFixture::kNumNodes, dt, prev, prevprev);
+  // Non-linear fields so that every strain component is non-zero.
+  constexpr int dim = TestFixture::kOrder + 1;
+  for (int lDof = 0; lDof < TestFixture::kNumNodes; ++lDof) {
+    float const x = static_cast<float>(lDof % dim) / TestFixture::kOrder;
+    float const y = static_cast<float>((lDof / dim) % dim) / TestFixture::kOrder;
+    float const z = static_cast<float>(lDof / (dim * dim)) / TestFixture::kOrder;
+    this->ux_fwd(lDof) = x * y + 0.3f * z;
+    this->uy_fwd(lDof) = y * z - 0.2f * x;
+    this->uz_fwd(lDof) = z * x + 0.5f * y;
+    this->ux_adj(lDof) = 0.4f * y - x * z;
+    this->uy_adj(lDof) = x * x + 0.1f * z;
+    this->uz_adj(lDof) = y * y - 0.6f * x;
+  }
+  auto mesh = makeUnstructMeshWithNodalModel<TestFixture::kOrder>(0.0f, 0.0f, 0.0f, 40.0f, 25.0f);
+  typename TestFixture::DiffNode diff;
+  WavefieldViewForwardElastic fwd(this->ux_fwd, this->uy_fwd, this->uz_fwd);
+  WavefieldViewBackwardElastic bwd(this->ux_adj, this->uy_adj, this->uz_adj, this->ux_dt2, this->uy_dt2, this->uz_dt2);
+
+  GradientDataElastic iso(fwd, bwd, GradientElastic(this->gradRho, this->gradLambda, this->gradMu));
+  diff.compute(mesh, iso, dt);
+  std::vector<float> gRho(TestFixture::kNumNodes), gLam(TestFixture::kNumNodes), gMu(TestFixture::kNumNodes);
+  for (int i = 0; i < TestFixture::kNumNodes; ++i) {
+    gRho[i] = this->gradRho(i);
+    gLam[i] = this->gradLambda(i);
+    gMu[i] = this->gradMu(i);
+    this->gradRho(i) = this->gradLambda(i) = this->gradMu(i) = 0.0f;
+  }
+
+  GradientDataElastic tti(fwd, bwd, GradientElastic(this->gradRho, this->gradLambda, this->gradMu), 0, -1, true);
+  diff.compute(mesh, tti, dt);
+
+  float scale = 0.0f;
+  for (int i = 0; i < TestFixture::kNumNodes; ++i) scale = std::fmax(scale, std::fabs(gLam[i]) + std::fabs(gMu[i]));
+  ASSERT_GT(scale, 0.0f);
+  for (int i = 0; i < TestFixture::kNumNodes; ++i) {
+    float const vp = mesh.getModelVpOnNodes(i), vs = mesh.getModelVsOnNodes(i), rho = mesh.getModelRhoOnNodes(i);
+    float const dVp = gLam[i] * 2.0f * rho * vp;
+    float const dVs = gLam[i] * (-4.0f * rho * vs) + gMu[i] * 2.0f * rho * vs;
+    float const dRho = gLam[i] * (vp * vp - 2.0f * vs * vs) + gMu[i] * vs * vs;
+    // float32 rounding of terms of size |g| * (rho v) and |g| * v^2; scale guards nodes where they cancel
+    float const mag = std::fabs(gLam[i]) + std::fabs(gMu[i]) + 1e-3f * scale;
+    EXPECT_NEAR(this->gradLambda(i), dVp, 1e-4f * mag * 4.0f * rho * vp) << "node " << i;
+    EXPECT_NEAR(this->gradMu(i), dVs, 1e-4f * mag * 4.0f * rho * vp) << "node " << i;
+    // gradient 0 keeps the kinetic term; the stiffness rho term is (vp g1 + vs g2) / (2 rho)
+    EXPECT_FLOAT_EQ(this->gradRho(i), gRho[i]) << "node " << i;
+    float const euler = (vp * this->gradLambda(i) + vs * this->gradMu(i)) / (2.0f * rho);
+    EXPECT_NEAR(euler, dRho, 1e-4f * mag * vp * vp) << "node " << i;
+  }
+}
+
+TYPED_TEST(DifferentiatorElasticNodeUnstructTest, TtiModeMatchesTensorFiniteDifferencesForConstantStrain) {
+  // u_f = A x and u_a = B x: constant strains, so on the unit cube the node sums are the energy derivatives.
+  float const A[3][3] = {{0.7f, -0.2f, 0.35f}, {0.15f, -0.3f, 0.5f}, {-0.45f, 0.25f, 0.45f}};
+  float const B[3][3] = {{-0.25f, 0.4f, -0.1f}, {0.2f, 0.6f, 0.3f}, {0.55f, -0.35f, 0.15f}};
+  constexpr int dim = TestFixture::kOrder + 1;
+  for (int lDof = 0; lDof < TestFixture::kNumNodes; ++lDof) {
+    float const p[3] = {gll01(TestFixture::kOrder, lDof % dim), gll01(TestFixture::kOrder, (lDof / dim) % dim),
+                        gll01(TestFixture::kOrder, lDof / (dim * dim))};
+    vectorReal const f[3] = {this->ux_fwd, this->uy_fwd, this->uz_fwd};
+    vectorReal const a[3] = {this->ux_adj, this->uy_adj, this->uz_adj};
+    for (int c = 0; c < 3; ++c) {
+      f[c](lDof) = A[c][0] * p[0] + A[c][1] * p[1] + A[c][2] * p[2];
+      a[c](lDof) = B[c][0] * p[0] + B[c][1] * p[1] + B[c][2] * p[2];
+    }
+  }
+  double const ef[6] = {A[0][0], A[1][1], A[2][2], A[1][2] + A[2][1], A[0][2] + A[2][0], A[0][1] + A[1][0]};
+  double const ea[6] = {B[0][0], B[1][1], B[2][2], B[1][2] + B[2][1], B[0][2] + B[2][0], B[0][1] + B[1][0]};
+  double const delta = 0.12, epsilon = 0.2, gamma = 0.08, theta = 50.0, phi = 120.0;
+  auto energy = [&](double vp, double vs, double rho) {
+    double C[6][6];
+    computeCTensor(vp, vs, rho, delta, epsilon, gamma, theta, phi, C);
+    double e = 0.0;
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) e += ea[i] * C[i][j] * ef[j];
+    return e;
+  };
+
+  auto mesh = makeUnstructMeshWithNodalModel<TestFixture::kOrder>(0.12f, 0.2f, 0.08f, 50.0f, 120.0f, false);
+  typename TestFixture::DiffNode diff;
+  WavefieldViewForwardElastic fwd(this->ux_fwd, this->uy_fwd, this->uz_fwd);
+  WavefieldViewBackwardElastic bwd(this->ux_adj, this->uy_adj, this->uz_adj, this->ux_dt2, this->uy_dt2, this->uz_dt2);
+  GradientDataElastic tti(fwd, bwd, GradientElastic(this->gradRho, this->gradLambda, this->gradMu), 0, -1, true);
+  diff.compute(mesh, tti, 0.001f);
+
+  double const vp = 3000.0, vs = 1500.0, rho = static_cast<double>(2.2f);
+  double const hv = 1e-3 * vp, hs = 1e-3 * vs, hr = 1e-3 * rho;
+  double const dVp = (energy(vp + hv, vs, rho) - energy(vp - hv, vs, rho)) / (2.0 * hv);
+  double const dVs = (energy(vp, vs + hs, rho) - energy(vp, vs - hs, rho)) / (2.0 * hs);
+  double const dRho = (energy(vp, vs, rho + hr) - energy(vp, vs, rho - hr)) / (2.0 * hr);
+  EXPECT_NEAR(this->sumGradLambda(), dVp, 1e-4 * std::fabs(dVp));
+  EXPECT_NEAR(this->sumGradMu(), dVs, 1e-4 * std::fabs(dVs));
+  EXPECT_FLOAT_EQ(this->sumGradRho(), 0.0f);  // no kinetic term: u_dd* = 0
+  double const euler = (vp * this->sumGradLambda() + vs * this->sumGradMu()) / (2.0 * rho);
+  EXPECT_NEAR(euler, dRho, 1e-4 * std::fabs(dRho));
+}
+
+TYPED_TEST(DifferentiatorElasticNodeUnstructTest, TtiModeNeedsTheModelOnNodes) {
+  auto mesh = makeUnstructMesh1x1x1<TestFixture::kOrder>();
+  typename TestFixture::DiffElem diff;
+  auto g0 = allocateVector<vectorReal>(1, "g0"), g1 = allocateVector<vectorReal>(1, "g1"),
+       g2 = allocateVector<vectorReal>(1, "g2");
+  WavefieldViewForwardElastic fwd(this->ux_fwd, this->uy_fwd, this->uz_fwd);
+  WavefieldViewBackwardElastic bwd(this->ux_adj, this->uy_adj, this->uz_adj, this->ux_dt2, this->uy_dt2, this->uz_dt2);
+  GradientDataElastic data(fwd, bwd, GradientElastic(g0, g1, g2), 0, -1, true);
+  EXPECT_THROW(diff.compute(mesh, data, 0.001f), std::invalid_argument);
+}
+
 }  // namespace test
 }  // namespace gradient
