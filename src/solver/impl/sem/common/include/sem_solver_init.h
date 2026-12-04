@@ -237,6 +237,14 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::ini
  */
 template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES, physicType PHYSICS>
 void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::initSpongeValues() {
+  // @todo VERIFY: unit and origin of the peak damping factor sigma_max = 0.15 (dimensionless?).
+  const double sigma_max = 0.15;
+
+  if (sponge_size_[0] <= 0 && sponge_size_[1] <= 0 && sponge_size_[2] <= 0) {
+    Kokkos::deep_copy(spongeTaperCoeff_.view_device(), 1.0f);
+    spongeTaperCoeff_.modify_device();
+    return;
+  }
   // Computed on the host (the mesh accessors read its host copy), then copied to the device.
   double vmax = 0.0;
   if constexpr (IS_MODEL_ON_NODES) {

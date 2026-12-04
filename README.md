@@ -208,13 +208,16 @@ Or just all tests:
 ctest
 ```
 
+<<<<<<< HEAD
 When the tests of a build directory run while another FUnTiDES is installed in a
 directory listed in `LD_LIBRARY_PATH` (e.g. after sourcing `funtides_env.sh`), the test
 executables load the installed libraries instead of their own (`LD_LIBRARY_PATH` comes
 before their RUNPATH): run `ctest` with `LD_LIBRARY_PATH` unset in that case.
 
-The validation against analytical solutions (`make validate`) runs the `funtides-sem`
-driver and lives with it in the FUnTiDES-App repository.
+The validation of the Python bindings against analytical solutions lives in
+`tests/validation` (see [Validation against analytical solutions](#validation-against-analytical-solutions)).
+The validation of the `funtides-sem` driver (`make validate`) lives with it in the
+FUnTiDES-App repository.
 
 ### Step 6: Run Examples
 
@@ -286,6 +289,26 @@ unless `--run-slow` is given:
 
 ```bash
 pytest -vv -s tests/integration/test_self_adjoint.py --run-slow --kokkos-num-threads=12
+```
+
+#### Validation against analytical solutions
+
+`tests/validation` compares full simulations with closed-form solutions, one case per
+method, physics, order and mesh. The cases are marked `slow`:
+
+```bash
+# Every case
+pytest -vv tests/validation --run-slow --kokkos-num-threads=12
+# A subset, selected by case name
+pytest -vv tests/validation --run-slow -k "acoustic and order2"
+```
+
+The same cases can be run without pytest, filtered by method, physics, mesh or order:
+
+```bash
+python3 tests/validation/run_validation.py --list
+python3 tests/validation/run_validation.py --method sem dgsem
+python3 tests/validation/run_validation.py --physics acoustic --mesh cartesian --order 2
 ```
 
 To run python benchmarks (default is using 6 threads):
