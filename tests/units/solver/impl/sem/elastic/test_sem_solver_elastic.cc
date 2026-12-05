@@ -21,6 +21,7 @@
 #include "sem_solver.h"
 #include "sem_solver_data.h"
 #include "solver_factory.h"
+#include "solver_test_orders.h"
 #include "wavefield_elastic.h"
 
 #ifdef COMPILE_SEM
@@ -44,6 +45,7 @@ class SemSolverElasticTest : public ::testing::TestWithParam<ElasticSolverOrderP
  protected:
   void SetUp() override {
     int order = GetParam().order;
+    SKIP_IF_ORDER_NOT_COMPILED(order);
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
 
@@ -312,6 +314,7 @@ class SemSolverElasticVtiTest : public ::testing::TestWithParam<ElasticSolverOrd
  protected:
   void SetUp() override {
     int order = GetParam().order;
+    SKIP_IF_ORDER_NOT_COMPILED(order);
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
 
@@ -415,6 +418,7 @@ class SemSolverElasticTtiTest : public ::testing::TestWithParam<ElasticSolverOrd
  protected:
   void SetUp() override {
     int order = GetParam().order;
+    SKIP_IF_ORDER_NOT_COMPILED(order);
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
 
@@ -524,6 +528,7 @@ TEST_P(SemSolverElasticTtiTest, ComputeForcesDoesNotCrash) {
 class SemSolverElasticOnNodesTest : public ::testing::Test {
  protected:
   void SetUp() override {
+    SKIP_IF_ORDER_NOT_COMPILED(1);
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
     model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, true, true);
@@ -604,6 +609,7 @@ TEST_F(SemSolverElasticOnNodesTest, MassMatrixAllPositive) {
 class SemSolverElasticSpongeTest : public ::testing::Test {
  protected:
   void SetUp() override {
+    SKIP_IF_ORDER_NOT_COMPILED(1);
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
     model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, false, true);
@@ -698,6 +704,7 @@ TEST_P(SemSolverElasticTest, ComputeOneStepDistributedThrows) {
 class SemSolverElasticAttenuationTest : public ::testing::Test {
  protected:
   void SetUp() override {
+    SKIP_IF_ORDER_NOT_COMPILED(1);
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
     model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, false, true);
@@ -788,6 +795,7 @@ TEST_F(SemSolverElasticAttenuationTest, ResetGlobalVectorsZerosAttenuationWorkVe
 class SemSolverElasticAttenuationVtiTest : public ::testing::Test {
  protected:
   void SetUp() override {
+    SKIP_IF_ORDER_NOT_COMPILED(1);
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
     model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, false, true);
@@ -851,6 +859,7 @@ class SemSolverElasticAttenuationVtiTest : public ::testing::Test {
 class SemSolverElasticTtiOnNodesTest : public ::testing::Test {
  protected:
   void SetUp() override {
+    SKIP_IF_ORDER_NOT_COMPILED(1);
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
     model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, true, true);
