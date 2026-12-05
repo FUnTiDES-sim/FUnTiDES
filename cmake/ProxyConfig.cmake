@@ -42,7 +42,11 @@ endif()
 
 # Installed binaries find the FUnTiDES libraries next to them and the external
 # ones (Kokkos, MPI...) where they were linked, without LD_LIBRARY_PATH.
-set(CMAKE_INSTALL_RPATH "$ORIGIN/../lib")
+if(SKBUILD)
+  set(CMAKE_INSTALL_RPATH "$ORIGIN")
+else()
+  set(CMAKE_INSTALL_RPATH "$ORIGIN/../lib")
+endif()
 set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
 
 # Macro definitions
