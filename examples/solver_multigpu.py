@@ -6,7 +6,8 @@ FUnTiDES: Multi-GPU Acoustic Wave Simulation
 This example demonstrates a distributed multi-GPU simulation.
 It uses:
  1. MPI4Py for inter-process communication.
- 2. Kokkos for on-device computation.
+ 2. Kokkos for on-device computation. Host <-> device transfers are explicit copies
+    (pyfuntides.views): the example also runs without unified memory.
  3. C++ Partitioner to handle domain decomposition automatically.
  4. Matplotlib for visualization.
 
@@ -40,6 +41,7 @@ os.environ["HIP_VISIBLE_DEVICES"] = str(local_rank)
 import kokkos
 import pyfuntides.model as Model
 import pyfuntides.solver as Solver
+from pyfuntides.views import copy_to_device, device_array, from_numpy, to_numpy
 
 # Type aliases
 Partitioner = Model.CartesianXPartitioner_f32_i32
@@ -82,35 +84,33 @@ class GhostExchanger:
                 self.face_indices_left.append(idx_l)
                 self.face_indices_right.append(idx_r)
 
-        self.face_indices_left = np.array(self.face_indices_left, dtype=np.int32)
-        self.face_indices_right = np.array(self.face_indices_right, dtype=np.int32)
-        self.buf_size = len(self.face_indices_left)
+        # Face node indices and exchange buffer, in device memory: the shared values are packed
+        # on the device and only the buffer is copied to and from the host.
+        self.face_indices_left = from_numpy(np.array(self.face_indices_left, dtype=np.int32))
+        self.face_indices_right = from_numpy(np.array(self.face_indices_right, dtype=np.int32))
+        self.buf_size = ny_val * nz_val
+        self.buffer = device_array([self.buf_size], kokkos.float32)
 
-    def sync_accumulate(self, field_array):
+    def _exchange(self, field, face_indices, neighbour):
+        """Add to the face nodes of field the values the neighbour rank holds at the same nodes."""
+        Solver.gather_nodes(field, face_indices, self.buffer)
+        send_buf = to_numpy(self.buffer)
+        recv_buf = np.zeros(self.buf_size, dtype=np.float32)
+        self.comm.Sendrecv(sendbuf=send_buf, dest=neighbour, recvbuf=recv_buf, source=neighbour)
+        copy_to_device(self.buffer, recv_buf)
+        Solver.scatter_add_nodes(field, face_indices, self.buffer)
+
+    def sync_accumulate(self, field):
         """
         Exchange ghost values and ADD them to local boundaries.
         Used for Mass Matrix assembly and Force assembly.
         """
         # 1. Right -> Next Left
-        field_array = np.asarray(field_array)  # Kokkos view -> numpy array on the same memory
         if self.rank < self.size - 1:
-            send_buf = field_array[self.face_indices_right].copy()
-            recv_buf = np.zeros(self.buf_size, dtype=np.float32)
-
-            self.comm.Sendrecv(sendbuf=send_buf, dest=self.rank+1,
-                               recvbuf=recv_buf, source=self.rank+1)
-
-            field_array[self.face_indices_right] += recv_buf
-
+            self._exchange(field, self.face_indices_right, self.rank + 1)
         # 2. Left -> Prev Right
         if self.rank > 0:
-            send_buf = field_array[self.face_indices_left].copy()
-            recv_buf = np.zeros(self.buf_size, dtype=np.float32)
-
-            self.comm.Sendrecv(sendbuf=send_buf, dest=self.rank-1,
-                               recvbuf=recv_buf, source=self.rank-1)
-
-            field_array[self.face_indices_left] += recv_buf
+            self._exchange(field, self.face_indices_left, self.rank - 1)
 
 def save_snapshot_distributed(field, nx, ny, nz, t, output_dir):
     """
@@ -177,21 +177,10 @@ def run_simulation(args):
     All Kokkos objects created here will go out of scope when this function returns.
     """
 
-    # --- Detect Memory Space & Layout ---
-    layout = kokkos.LayoutRight
-    mem_space = kokkos.HostSpace
-
-    if hasattr(kokkos, 'CudaUVMSpace'):
-        mem_space = kokkos.CudaUVMSpace
-        layout = kokkos.LayoutLeft
-    elif hasattr(kokkos, 'HipSpace'):
-        mem_space = kokkos.HipSpace
-        layout = kokkos.LayoutLeft
-
     if rank == 0:
         print(f"--- Multi-GPU Simulation ({size} ranks) ---")
         print(f"Global Grid: {args.ex} x {args.ey} x {args.ez}")
-        print(f"Memory: {mem_space}, Layout: {layout}")
+        print(f"Memory: {kokkos.DefaultMemorySpace}")
         os.makedirs("snapshots", exist_ok=True)
 
     # --- A. Domain Decomposition ---
@@ -250,38 +239,28 @@ def run_simulation(args):
     exchanger.sync_accumulate(solver.get_damping_matrix(0))
 
     # --- D. Allocations ---
-    # Create Kokkos Views with explicit layout to match C++ bindings
-    kk_prev = kokkos.array([n_dof], dtype=kokkos.float32, space=mem_space, layout=layout)
-    kk_curr = kokkos.array([n_dof], dtype=kokkos.float32, space=mem_space, layout=layout)
-
-    np.array(kk_prev, copy=False)[:] = 0.0
-    np.array(kk_curr, copy=False)[:] = 0.0
+    # Views in the memory space and layout of the bindings (zero-filled)
+    kk_prev = device_array([n_dof], kokkos.float32)
+    kk_curr = device_array([n_dof], kokkos.float32)
 
     wavefield = Solver.WavefieldAcoustic(kk_prev, kk_curr)
 
     # Source Terms
     n_rhs = 1
-    kk_rhs_t = kokkos.array([n_rhs, args.steps], dtype=kokkos.float32, space=mem_space, layout=layout)
-    kk_rhs_e = kokkos.array([n_rhs], dtype=kokkos.int32, space=mem_space, layout=layout)
-    kk_rhs_w = kokkos.array([n_rhs, 27], dtype=kokkos.float32, space=mem_space, layout=layout)
+    kk_rhs_t = device_array([n_rhs, args.steps], kokkos.float32)
+    kk_rhs_e = device_array([n_rhs], kokkos.int32)
+    kk_rhs_w = device_array([n_rhs, 27], kokkos.float32)  # zero weights: no source
 
-    # Setup source on Rank 0
+    # Setup source on Rank 0 (filled on the host, then copied to the device)
     if rank == 0:
         t_axis = np.linspace(0, 1.0, args.steps)
         f0 = 5.0
         src_val = (1 - 2*(np.pi*f0*(t_axis-0.2))**2) * np.exp(-(np.pi*f0*(t_axis-0.2))**2)
 
-        np_rhs_t = np.array(kk_rhs_t, copy=False)
-        np_rhs_t[0, :] = src_val.astype(np.float32)
-
-        np_rhs_e = np.array(kk_rhs_e, copy=False)
+        copy_to_device(kk_rhs_t, src_val.astype(np.float32)[np.newaxis, :])
         # Place source in the middle of Rank 0
-        np_rhs_e[0] = n_elem // 2
-
-        np_rhs_w = np.array(kk_rhs_w, copy=False)
-        np_rhs_w[0, :] = 1.0 / 27.0
-    else:
-        np.array(kk_rhs_w, copy=False)[:] = 0.0
+        copy_to_device(kk_rhs_e, n_elem // 2)
+        copy_to_device(kk_rhs_w, 1.0 / 27.0)
 
     rhs = Solver.RhsAcoustic(kk_rhs_t, kk_rhs_e, kk_rhs_w)
     data = Solver.SEMsolverDataAcoustic(wavefield, rhs)
@@ -308,7 +287,7 @@ def run_simulation(args):
         # 4. Snapshot
         if t % 100 == 0:
             if rank == 0: print(f"Step {t} / {args.steps}")
-            active_field = np.array(kk_curr, copy=False)
+            active_field = to_numpy(kk_curr)
             save_snapshot_distributed(active_field, nx, ny, nz, t, "snapshots")
 
         # 5. Swap

@@ -17,9 +17,8 @@ import pytest
 import pyfuntides.solver as Solver
 import pyfuntides.gradient as Gradient
 import pyfuntides.model as Model
+from pyfuntides.views import copy_to_device, device_array, to_numpy
 
-MEM     = kokkos.HostSpace
-LAY     = kokkos.LayoutRight
 BUILDER = Model.CartesianStructBuilder_f32_i32_O1
 
 # Test configuration
@@ -37,9 +36,14 @@ PHYS = Solver.PhysicType.ACOUSTIC
 
 def _alloc(value, name):
     """Allocate and initialize a Kokkos view."""
-    kk = kokkos.array([N_DOF], dtype=kokkos.float32, space=MEM, layout=LAY)
-    np.array(kk, copy=False)[:] = value
+    kk = device_array([N_DOF], kokkos.float32)
+    copy_to_device(kk, value)
     return kk
+
+
+def _add(view, value):
+    """view += value, through a host copy."""
+    copy_to_device(view, to_numpy(view) + value)
 
 class TestDifferentiatorWithRotation:
     """Integration test for differentiator with 3-buffer wavefield swap."""
@@ -94,17 +98,17 @@ class TestDifferentiatorWithRotation:
         for t in range(N_TIME_STEPS - 1, -1, -1):
             # Step 1: Load forward snapshot
             snapshot_value = 100.0 + t * 50.0
-            np.array(self.kk_pn, copy=False)[:] = snapshot_value
+            copy_to_device(self.kk_pn, snapshot_value)
             
             # Step 2: Simulate leapfrog update on adjoint wavefield
-            np.array(self.adj_wavefield.get_previous_field(0), copy=False)[:] += t * 10.0
-            np.array(self.adj_wavefield.get_current_field(0), copy=False)[:] += t * 5.0
+            _add(self.adj_wavefield.get_previous_field(0), t * 10.0)
+            _add(self.adj_wavefield.get_current_field(0), t * 5.0)
             
             # Capture state before gradient computation
-            grad_before_kappa = np.array(self.kk_grad_kappa, copy=False)
-            qn_curr = np.array(self.adj_wavefield.get_current_field(0), copy=False)[0]
-            qn_prev = np.array(self.adj_wavefield.get_previous_field(0), copy=False)[0]
-            qn_prevprev = np.array(self.adj_wavefield.get_prevprev_field(0), copy=False)[0]
+            grad_before_kappa = to_numpy(self.kk_grad_kappa)
+            qn_curr = to_numpy(self.adj_wavefield.get_current_field(0))[0]
+            qn_prev = to_numpy(self.adj_wavefield.get_previous_field(0))[0]
+            qn_prevprev = to_numpy(self.adj_wavefield.get_prevprev_field(0))[0]
             
             # Step 3: Swap adjoint wavefield (3-way rotation)
             self.adj_wavefield.swap()
@@ -112,9 +116,9 @@ class TestDifferentiatorWithRotation:
             adj_prev = self.adj_wavefield.get_previous_field(0)
             adj_prevprev = self.adj_wavefield.get_prevprev_field(0)
             # check that they all swapped
-            assert np.array(adj_curr, copy=False)[0] == qn_prevprev
-            assert np.array(adj_prev, copy=False)[0] == qn_curr
-            assert np.array(adj_prevprev, copy=False)[0] == qn_prev
+            assert to_numpy(adj_curr)[0] == qn_prevprev
+            assert to_numpy(adj_prev)[0] == qn_curr
+            assert to_numpy(adj_prevprev)[0] == qn_prev
             
             # Step 4: Build gradient data structures
             fwd_view = Gradient.WavefieldViewForwardAcoustic(self.kk_pn)
@@ -127,8 +131,8 @@ class TestDifferentiatorWithRotation:
             self.differentiator.compute(self.model, grad_data, DT)
             
             # Step 6: Verify gradient values
-            grad_kappa = np.array(self.kk_grad_kappa, copy=False)
-            grad_buoyancy = np.array(self.kk_grad_buoyancy, copy=False)
+            grad_kappa = to_numpy(self.kk_grad_kappa)
+            grad_buoyancy = to_numpy(self.kk_grad_buoyancy)
             delta_grad_kappa = grad_kappa - grad_before_kappa
 
             if t == N_TIME_STEPS - 1:
@@ -159,8 +163,8 @@ class TestDifferentiatorWithRotation:
             assert np.all(grad_kappa > 0), f"t={t}: grad_kappa should accumulate to positive values"
 
         # Final checks
-        final_grad_kappa = np.array(self.kk_grad_kappa, copy=False)
-        final_grad_buoyancy = np.array(self.kk_grad_buoyancy, copy=False)
+        final_grad_kappa = to_numpy(self.kk_grad_kappa)
+        final_grad_buoyancy = to_numpy(self.kk_grad_buoyancy)
         
         assert final_grad_kappa.shape == (N_DOF,)
         assert final_grad_buoyancy.shape == (N_DOF,)
@@ -185,7 +189,7 @@ class TestDifferentiatorWithRotation:
         
         # Step 1: Create spatially varying forward field with local perturbation
         # Base uniform field with a Gaussian-like bump in the center
-        pn_array = np.array(self.kk_pn, copy=False)
+        pn_array = to_numpy(self.kk_pn)
         pn_array[:] = 100.0  # uniform base
         
         # Add a localized perturbation in the center region (5x5x5 nodes)
@@ -200,11 +204,13 @@ class TestDifferentiatorWithRotation:
                     # Gaussian-like perturbation
                     pn_array[idx] += 50.0 * np.exp(-0.5 * dist_sq)
         
+        copy_to_device(self.kk_pn, pn_array)
+
         # Step 2: Set up adjoint wavefield with SPATIAL VARIATION
         # This is critical for non-zero grad_buoyancy
-        qn_curr_array = np.array(self.adj_wavefield.get_current_field(0), copy=False)
-        qn_prev_array = np.array(self.adj_wavefield.get_previous_field(0), copy=False)
-        qn_prevprev_array = np.array(self.adj_wavefield.get_prevprev_field(0), copy=False)
+        qn_curr_array = to_numpy(self.adj_wavefield.get_current_field(0))
+        qn_prev_array = to_numpy(self.adj_wavefield.get_previous_field(0))
+        qn_prevprev_array = to_numpy(self.adj_wavefield.get_prevprev_field(0))
         
         # Add similar localized perturbation to adjoint fields
         qn_curr_array[:] = 50.0 + t * 5.0
@@ -222,6 +228,10 @@ class TestDifferentiatorWithRotation:
                     qn_prev_array[idx] += perturbation
                     qn_prevprev_array[idx] += perturbation
         
+        copy_to_device(self.adj_wavefield.get_current_field(0), qn_curr_array)
+        copy_to_device(self.adj_wavefield.get_previous_field(0), qn_prev_array)
+        copy_to_device(self.adj_wavefield.get_prevprev_field(0), qn_prevprev_array)
+
         # Step 3: Swap adjoint wavefield (3-way rotation)
         self.adj_wavefield.swap()
         adj_curr = self.adj_wavefield.get_current_field(0)
@@ -239,8 +249,8 @@ class TestDifferentiatorWithRotation:
         self.differentiator.compute(self.model, grad_data, DT)
         
         # Step 6: Verify gradient values
-        grad_kappa = np.array(self.kk_grad_kappa, copy=False)
-        grad_buoyancy = np.array(self.kk_grad_buoyancy, copy=False)
+        grad_kappa = to_numpy(self.kk_grad_kappa)
+        grad_buoyancy = to_numpy(self.kk_grad_buoyancy)
         
         # Property 1: grad_kappa should be non-zero (mass term contribution)
         assert not np.allclose(grad_kappa, 0.0), \

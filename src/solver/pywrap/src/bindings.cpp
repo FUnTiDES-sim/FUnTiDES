@@ -3,6 +3,7 @@
 #include <pybind11/stl.h>
 
 #include "bindings_common.h"
+#include "bindings_node_exchange.h"
 #include "bindings_rhs.h"
 #include "bindings_sem_enums.h"
 #ifdef COMPILE_SEM
@@ -45,6 +46,9 @@ PYBIND11_MODULE(solver, m) {
   solver::bind_data_struct(m);
   solver::bind_solver_base(m);
   solver::bind_solver_factory(m);
+
+  // Device-side packing of the nodes shared between MPI ranks
+  solver::bind_node_exchange(m);
 
 #ifdef COMPILE_SEM
   // Bind Wavefield

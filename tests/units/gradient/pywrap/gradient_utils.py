@@ -1,15 +1,14 @@
 import kokkos
 import numpy as np
 
-default_memspace = kokkos.HostSpace
-default_layout = kokkos.LayoutRight
+from pyfuntides.views import device_array
 
 
-def allocate_field(size, memspace=default_memspace, layout=default_layout):
-    """Allocate a float32 Kokkos 1D array initialised to zero."""
-    kk_arr = kokkos.array(
-        [size], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    arr = np.array(kk_arr, copy=False)
-    arr[:] = 0.0
-    return kk_arr, arr
+def allocate_field(size):
+    """
+    Allocate a zero float32 1D view in the memory space of the bindings.
+
+    Returns the view and a zero host array of the same size (a copy: changes to the view are read
+    back with pyfuntides.views.to_numpy).
+    """
+    return device_array([size], kokkos.float32), np.zeros(size, dtype=np.float32)

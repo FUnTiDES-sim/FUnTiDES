@@ -2,6 +2,7 @@ import kokkos
 import numpy as np
 import pyfuntides.model as Model
 import pytest
+from pyfuntides.views import copy_to_device, device_array, to_numpy
 
 
 class UnstructData:
@@ -20,88 +21,51 @@ class UnstructData:
         self.n_elements_per_dim = 2
         self.n_elements = self.n_elements_per_dim**3
         self.n_nodes = (self.n_elements_per_dim * order + 1) ** 3
-        self.memspace = kokkos.DefaultMemorySpace
-        self.layout = kokkos.LayoutRight
+        # The views live in the memory space of the bindings (device memory on a GPU build): they
+        # are filled through host copies (see host() and upload()).
+        self._host_copies = {}
         # TODO so far model only accepts f32, i32 for kokkos arrays
         float_type = kokkos.float32
         scalar_type = kokkos.int32
         # coords
-        self.kk_nodes_coords_x = kokkos.array(
-            [self.n_nodes], dtype=float_type, space=self.memspace, layout=self.layout
-        )
-        self.kk_nodes_coords_y = kokkos.array(
-            [self.n_nodes], dtype=float_type, space=self.memspace, layout=self.layout
-        )
-        self.kk_nodes_coords_z = kokkos.array(
-            [self.n_nodes], dtype=float_type, space=self.memspace, layout=self.layout
-        )
-        self.kk_global_node_index = kokkos.array(
-            [self.n_elements, self.n_nodes],
-            dtype=scalar_type,
-            space=self.memspace,
-            layout=self.layout,
-        )
+        self.kk_nodes_coords_x = device_array([self.n_nodes], float_type)
+        self.kk_nodes_coords_y = device_array([self.n_nodes], float_type)
+        self.kk_nodes_coords_z = device_array([self.n_nodes], float_type)
+        self.kk_global_node_index = device_array([self.n_elements, self.n_nodes], scalar_type)
         # model
-        self.kk_model_vp_node = kokkos.array(
-            [self.n_nodes], dtype=float_type, space=self.memspace, layout=self.layout
-        )
-        self.kk_model_vp_element = kokkos.array(
-            [self.n_elements], dtype=float_type, space=self.memspace, layout=self.layout
-        )
-        self.kk_model_rho_node = kokkos.array(
-            [self.n_nodes], dtype=float_type, space=self.memspace, layout=self.layout
-        )
-        self.kk_model_rho_element = kokkos.array(
-            [self.n_elements], dtype=float_type, space=self.memspace, layout=self.layout
-        )
-        self.kk_model_vs_node = kokkos.array(
-            [self.n_nodes], dtype=float_type, space=self.memspace, layout=self.layout
-        )
-        self.kk_model_vs_element = kokkos.array(
-            [self.n_elements], dtype=float_type, space=self.memspace, layout=self.layout
-        )
-        self.kk_model_delta_node = kokkos.array(
-            [self.n_nodes], dtype=float_type, space=self.memspace, layout=self.layout
-        )
-        self.kk_model_delta_element = kokkos.array(
-            [self.n_elements], dtype=float_type, space=self.memspace, layout=self.layout
-        )
-        self.kk_model_epsilon_node = kokkos.array(
-            [self.n_nodes], dtype=float_type, space=self.memspace, layout=self.layout
-        )
-        self.kk_model_epsilon_element = kokkos.array(
-            [self.n_elements], dtype=float_type, space=self.memspace, layout=self.layout
-        )
-        self.kk_model_gamma_node = kokkos.array(
-            [self.n_nodes], dtype=float_type, space=self.memspace, layout=self.layout
-        )
-        self.kk_model_gamma_element = kokkos.array(
-            [self.n_elements], dtype=float_type, space=self.memspace, layout=self.layout
-        )
-        self.kk_model_theta_node = kokkos.array(
-            [self.n_nodes], dtype=float_type, space=self.memspace, layout=self.layout
-        )
-        self.kk_model_theta_element = kokkos.array(
-            [self.n_elements], dtype=float_type, space=self.memspace, layout=self.layout
-        )
-        self.kk_model_phi_node = kokkos.array(
-            [self.n_nodes], dtype=float_type, space=self.memspace, layout=self.layout
-        )
-        self.kk_model_phi_element = kokkos.array(
-            [self.n_elements], dtype=float_type, space=self.memspace, layout=self.layout
-        )
+        self.kk_model_vp_node = device_array([self.n_nodes], float_type)
+        self.kk_model_vp_element = device_array([self.n_elements], float_type)
+        self.kk_model_rho_node = device_array([self.n_nodes], float_type)
+        self.kk_model_rho_element = device_array([self.n_elements], float_type)
+        self.kk_model_vs_node = device_array([self.n_nodes], float_type)
+        self.kk_model_vs_element = device_array([self.n_elements], float_type)
+        self.kk_model_delta_node = device_array([self.n_nodes], float_type)
+        self.kk_model_delta_element = device_array([self.n_elements], float_type)
+        self.kk_model_epsilon_node = device_array([self.n_nodes], float_type)
+        self.kk_model_epsilon_element = device_array([self.n_elements], float_type)
+        self.kk_model_gamma_node = device_array([self.n_nodes], float_type)
+        self.kk_model_gamma_element = device_array([self.n_elements], float_type)
+        self.kk_model_theta_node = device_array([self.n_nodes], float_type)
+        self.kk_model_theta_element = device_array([self.n_elements], float_type)
+        self.kk_model_phi_node = device_array([self.n_nodes], float_type)
+        self.kk_model_phi_element = device_array([self.n_elements], float_type)
 
-        self.kk_model_C_tensor_element = kokkos.array(
-            [self.n_elements, 6, 6],
-            dtype=float_type,
-            space=self.memspace,
-            layout=self.layout,
-        )
+        self.kk_model_C_tensor_element = device_array([self.n_elements, 6, 6], float_type)
 
         # boundaries
-        self.kk_boundaries = kokkos.array(
-            [self.n_nodes], dtype=kokkos.int32, space=self.memspace, layout=self.layout
-        )
+        self.kk_boundaries = device_array([self.n_nodes], kokkos.int32)
+
+    def host(self, view):
+        """Host copy of a view, created on first use; upload() copies it back to the view."""
+        key = id(view)
+        if key not in self._host_copies:
+            self._host_copies[key] = (view, to_numpy(view))
+        return self._host_copies[key][1]
+
+    def upload(self):
+        """Copy the host arrays filled through host() to their views."""
+        for view, array in self._host_copies.values():
+            copy_to_device(view, array)
 
     def generate_global_coordinates(self):
         n_points = 2 * self.order + 1
@@ -116,9 +80,9 @@ class UnstructData:
         dy = self.ly / (n_points - 1)
         dz = self.lz / (n_points - 1)
 
-        nodes_coords_x = np.array(self.kk_nodes_coords_x, copy=False)
-        nodes_coords_y = np.array(self.kk_nodes_coords_y, copy=False)
-        nodes_coords_z = np.array(self.kk_nodes_coords_z, copy=False)
+        nodes_coords_x = self.host(self.kk_nodes_coords_x)
+        nodes_coords_y = self.host(self.kk_nodes_coords_y)
+        nodes_coords_z = self.host(self.kk_nodes_coords_z)
 
         for idx in range(self.n_nodes):
             nodes_coords_x[idx] = i[idx] * dx
@@ -138,7 +102,7 @@ class UnstructData:
         ey = ey.ravel()
         ez = ez.ravel()
 
-        global_node_index = np.array(self.kk_global_node_index, copy=False)
+        global_node_index = self.host(self.kk_global_node_index)
 
         for e in range(self.n_elements):
             for i in range(n_points):
@@ -153,22 +117,22 @@ class UnstructData:
                         global_node_index[e, local_index] = global_index
 
     def fill_model(self):
-        model_vp_node = np.array(self.kk_model_vp_node, copy=False)
-        model_vp_element = np.array(self.kk_model_vp_element, copy=False)
-        model_rho_node = np.array(self.kk_model_rho_node, copy=False)
-        model_rho_element = np.array(self.kk_model_rho_element, copy=False)
-        model_vs_node = np.array(self.kk_model_vs_node, copy=False)
-        model_vs_element = np.array(self.kk_model_vs_element, copy=False)
-        model_delta_node = np.array(self.kk_model_delta_node, copy=False)
-        model_delta_element = np.array(self.kk_model_delta_element, copy=False)
-        model_epsilon_node = np.array(self.kk_model_epsilon_node, copy=False)
-        model_epsilon_element = np.array(self.kk_model_epsilon_element, copy=False)
-        model_gamma_node = np.array(self.kk_model_gamma_node, copy=False)
-        model_gamma_element = np.array(self.kk_model_gamma_element, copy=False)
-        model_phi_node = np.array(self.kk_model_phi_node, copy=False)
-        model_phi_element = np.array(self.kk_model_phi_element, copy=False)
-        model_theta_node = np.array(self.kk_model_theta_node, copy=False)
-        model_theta_element = np.array(self.kk_model_theta_element, copy=False)
+        model_vp_node = self.host(self.kk_model_vp_node)
+        model_vp_element = self.host(self.kk_model_vp_element)
+        model_rho_node = self.host(self.kk_model_rho_node)
+        model_rho_element = self.host(self.kk_model_rho_element)
+        model_vs_node = self.host(self.kk_model_vs_node)
+        model_vs_element = self.host(self.kk_model_vs_element)
+        model_delta_node = self.host(self.kk_model_delta_node)
+        model_delta_element = self.host(self.kk_model_delta_element)
+        model_epsilon_node = self.host(self.kk_model_epsilon_node)
+        model_epsilon_element = self.host(self.kk_model_epsilon_element)
+        model_gamma_node = self.host(self.kk_model_gamma_node)
+        model_gamma_element = self.host(self.kk_model_gamma_element)
+        model_phi_node = self.host(self.kk_model_phi_node)
+        model_phi_element = self.host(self.kk_model_phi_element)
+        model_theta_node = self.host(self.kk_model_theta_node)
+        model_theta_element = self.host(self.kk_model_theta_element)
         model_vp_node[:] = 3000.0
         model_vp_element[:] = 3000.0
         # set different mid value for min/max testing
@@ -190,10 +154,10 @@ class UnstructData:
         model_phi_element[:] = 45.0
 
     def fill_boundaries(self):
-        coords_x = np.array(self.kk_nodes_coords_x, copy=False)
-        coords_y = np.array(self.kk_nodes_coords_y, copy=False)
-        coords_z = np.array(self.kk_nodes_coords_z, copy=False)
-        boundaries = np.array(self.kk_boundaries, copy=False)
+        coords_x = self.host(self.kk_nodes_coords_x)
+        coords_y = self.host(self.kk_nodes_coords_y)
+        coords_z = self.host(self.kk_nodes_coords_z)
+        boundaries = self.host(self.kk_boundaries)
         tol = min(self.lx, self.ly, self.lz) / (2 * self.order) * 1e-4
         for n in range(self.n_nodes):
             x, y, z = coords_x[n], coords_y[n], coords_z[n]
@@ -221,6 +185,7 @@ def unstruct(request):
     ud.generate_global_node_index_map()
     ud.fill_model()
     ud.fill_boundaries()
+    ud.upload()
 
     params = param_cls(
         ud.order,

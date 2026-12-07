@@ -22,6 +22,7 @@ import numpy as np
 import kokkos  # must be imported after matplotlib to avoid conflicts
 import pyfuntides.model as Model
 import pyfuntides.solver as Solver
+from pyfuntides.views import copy_to_device, device_array, device_layout, device_space, to_numpy
 
 # Create alias to use float32 and int32 types
 CartesianStructBuilderFI1 = Model.CartesianStructBuilder_f32_i32_O1
@@ -45,11 +46,11 @@ class MemSpace(Enum):
     CPU : str
         Host memory space ("HostSpace").
     GPU : str
-        CUDA Unified Virtual Memory space ("CudaUVMSpace").
+        Device memory of a GPU build ("CudaSpace").
     """
 
     CPU = "HostSpace"
-    GPU = "CudaUVMSpace"
+    GPU = "CudaSpace"
 
 
 class ModelType(Enum):
@@ -246,13 +247,9 @@ def select_kokkos_memspace(memspace_arg):
         enum_value = MemSpace[memspace_arg]
     except KeyError:
         raise ValueError(f"Unknown python memory space: {memspace_arg}")
-    if enum_value == MemSpace.CPU:
-        memspace = kokkos.HostSpace
-        layout = kokkos.LayoutRight
-    else:
-        memspace = kokkos.CudaUVMSpace
-        layout = kokkos.LayoutLeft
-    return memspace, layout
+    # The bindings take views in the memory space and layout of the build (device memory on a GPU
+    # build): the views are allocated there and filled by explicit copies (pyfuntides.views).
+    return device_space(), device_layout()
 
 
 def get_solver_model_type(model_type):
@@ -652,18 +649,16 @@ def allocate_pressure(n_dof, memspace, layout):
         The numpy array view of the current timestep pressure.
     """
 
-    kk_pnGlobalPrev = kokkos.array(
-        [n_dof], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    pnGlobalPrev = np.array(kk_pnGlobalPrev, copy=False)
+    kk_pnGlobalPrev = device_array([n_dof], kokkos.float32)
+    pnGlobalPrev = to_numpy(kk_pnGlobalPrev)
     pnGlobalPrev[:] = 0.0
-    kk_pnGlobalCurr = kokkos.array(
-        [n_dof], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    pnGlobalCurr = np.array(kk_pnGlobalCurr, copy=False)
+    kk_pnGlobalCurr = device_array([n_dof], kokkos.float32)
+    pnGlobalCurr = to_numpy(kk_pnGlobalCurr)
     pnGlobalCurr[:] = 0.0
 
 
+    copy_to_device(kk_pnGlobalPrev, pnGlobalPrev)
+    copy_to_device(kk_pnGlobalCurr, pnGlobalCurr)
     return kk_pnGlobalPrev, pnGlobalPrev, kk_pnGlobalCurr, pnGlobalCurr
 
 
@@ -694,13 +689,12 @@ def allocate_rhs_term(n_rhs, n_time_steps, dt, f0, memspace, layout):
         The numpy array view of the source term.
     """
 
-    kk_RHSTerm = kokkos.array(
-        [n_rhs, n_time_steps], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    RHSTerm = np.array(kk_RHSTerm, copy=False)
+    kk_RHSTerm = device_array([n_rhs, n_time_steps], kokkos.float32)
+    RHSTerm = to_numpy(kk_RHSTerm)
     for i in range(n_time_steps):
         RHSTerm[0, i] = source_term(i * dt, f0)
         RHSTerm[1, i] = source_term(i * dt, f0)
+    copy_to_device(kk_RHSTerm, RHSTerm)
     return kk_RHSTerm, RHSTerm
 
 
@@ -728,16 +722,12 @@ def allocate_rhs_weight(n_rhs, model, memspace, layout):
     """
 
     nb_points = model.get_number_of_points_per_element()
-    kk_RHSWeights = kokkos.array(
-        [n_rhs, nb_points],
-        dtype=kokkos.float32,
-        space=memspace,
-        layout=layout,
-    )
-    RHSWeights = np.array(kk_RHSWeights, copy=False)
+    kk_RHSWeights = device_array([n_rhs, nb_points], kokkos.float32)
+    RHSWeights = to_numpy(kk_RHSWeights)
     for i in range(n_rhs):
         for j in range(model.get_number_of_points_per_element()):
             RHSWeights[i, j] = 1 / model.get_number_of_points_per_element()
+    copy_to_device(kk_RHSWeights, RHSWeights)
     return kk_RHSWeights, RHSWeights
 
 
@@ -764,12 +754,11 @@ def allocate_rhs_element(n_rhs, ex, ey, ez, memspace, layout):
         The numpy array view of the element indices.
     """
 
-    kk_RHSElement = kokkos.array(
-        [n_rhs], dtype=kokkos.int32, space=memspace, layout=layout
-    )
-    RHSElement = np.array(kk_RHSElement, copy=False)
+    kk_RHSElement = device_array([n_rhs], kokkos.int32)
+    RHSElement = to_numpy(kk_RHSElement)
     RHSElement[0] = ex / 2 + ey / 2 * ex + ez / 2 * ey * ex
     RHSElement[1] = ex / 3 + ey / 2 * ex + ez / 2 * ey * ex
+    copy_to_device(kk_RHSElement, RHSElement)
     return kk_RHSElement, RHSElement
 
 
@@ -844,8 +833,8 @@ def compute_step(
         Indices for pressure fields.
     nx, ny, nz : int
         Grid dimensions for the plot.
-    pnGlobal : np.ndarray
-        Pressure field array (for python plots).
+    pnGlobal : kokkos array
+        Pressure field view (copied to the host for the plots).
     im : matplotlib.image.AxesImage
         The image object for updating the plot.
 
@@ -876,7 +865,7 @@ def compute_step(
     if time_sample % 100 == 0:
         print(f"Time {time_sample} / {n_time_steps}")
     if time_sample % 10 == 0:
-        plot_snapshot(nx, ny, nz, pnGlobal, im, time_sample)
+        plot_snapshot(nx, ny, nz, to_numpy(pnGlobal), im, time_sample)
 
 
 def main():
@@ -1001,7 +990,7 @@ def main():
             nx,
             ny,
             nz,
-            pnGlobalPrev,
+            kk_pnGlobalPrev,
             im,
         )
 

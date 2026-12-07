@@ -1,104 +1,63 @@
+"""Allocation helpers for the solver binding tests.
+
+The views are allocated in the memory space of the bindings (device memory on a GPU build) and
+filled from the host by explicit copies (pyfuntides.views). Each helper returns the view and the
+host array it was filled from: the host array is a copy, later changes to the view are read back
+with pyfuntides.views.to_numpy.
+"""
+
 import kokkos
 import numpy as np
 
-default_memspace = kokkos.HostSpace
-default_layout = kokkos.LayoutRight
+from pyfuntides.views import copy_to_device, device_array
 
 
-def allocate_pressure(n_dof, memspace=default_memspace, layout=default_layout):
-    kk_pnGlobalPrev = kokkos.array(
-        [n_dof], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    pnGlobalPrev = np.array(kk_pnGlobalPrev, copy=False)
-    pnGlobalPrev[:] = 0.0
-    kk_pnGlobalCurr = kokkos.array(
-        [n_dof], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    pnGlobalCurr = np.array(kk_pnGlobalCurr, copy=False)
-    pnGlobalCurr[:] = 0.0
+def _zero_pair(n_dof):
+    kk_prev = device_array([n_dof], kokkos.float32)
+    kk_curr = device_array([n_dof], kokkos.float32)
+    return kk_prev, np.zeros(n_dof, dtype=np.float32), kk_curr, np.zeros(n_dof, dtype=np.float32)
 
-    return kk_pnGlobalPrev, pnGlobalPrev, kk_pnGlobalCurr, pnGlobalCurr
 
-def allocate_displacementx(n_dof, memspace=default_memspace, layout=default_layout):
-    kk_uxnGlobalPrev = kokkos.array(
-        [n_dof], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    uxnGlobalPrev = np.array(kk_uxnGlobalPrev, copy=False)
-    uxnGlobalPrev[:] = 0.0
-    kk_uxnGlobalCurr = kokkos.array(
-        [n_dof], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    uxnGlobalCurr = np.array(kk_uxnGlobalCurr, copy=False)
-    uxnGlobalCurr[:] = 0.0
+def allocate_pressure(n_dof):
+    return _zero_pair(n_dof)
 
-    return kk_uxnGlobalPrev, uxnGlobalPrev, kk_uxnGlobalCurr, uxnGlobalCurr
 
-def allocate_displacementy(n_dof, memspace=default_memspace, layout=default_layout):
-    kk_uynGlobalPrev = kokkos.array(
-        [n_dof], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    uynGlobalPrev = np.array(kk_uynGlobalPrev, copy=False)
-    uynGlobalPrev[:] = 0.0
-    kk_uynGlobalCurr = kokkos.array(
-        [n_dof], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    uynGlobalCurr = np.array(kk_uynGlobalCurr, copy=False)
-    uynGlobalCurr[:] = 0.0
+def allocate_displacementx(n_dof):
+    return _zero_pair(n_dof)
 
-    return kk_uynGlobalPrev, uynGlobalPrev, kk_uynGlobalCurr, uynGlobalCurr
 
-def allocate_displacementz(n_dof, memspace=default_memspace, layout=default_layout):
-    kk_uznGlobalPrev = kokkos.array(
-        [n_dof], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    uznGlobalPrev = np.array(kk_uznGlobalPrev, copy=False)
-    uznGlobalPrev[:] = 0.0
-    kk_uznGlobalCurr = kokkos.array(
-        [n_dof], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    uznGlobalCurr = np.array(kk_uznGlobalCurr, copy=False)
-    uznGlobalCurr[:] = 0.0
+def allocate_displacementy(n_dof):
+    return _zero_pair(n_dof)
 
-    return kk_uznGlobalPrev, uznGlobalPrev, kk_uznGlobalCurr, uznGlobalCurr
 
-def allocate_rhs_term(
-    n_rhs, n_time_steps, dt, f0, memspace=default_memspace, layout=default_layout
-):
-    kk_RHSTerm = kokkos.array(
-        [n_rhs, n_time_steps], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    RHSTerm = np.array(kk_RHSTerm, copy=False)
+def allocate_displacementz(n_dof):
+    return _zero_pair(n_dof)
+
+
+def allocate_rhs_term(n_rhs, n_time_steps, dt, f0):
+    RHSTerm = np.empty((n_rhs, n_time_steps), dtype=np.float32)
     for i in range(n_time_steps):
-        for r in range(n_rhs):
-            RHSTerm[r, i] = source_term(i * dt, f0)
+        RHSTerm[:, i] = source_term(i * dt, f0)
+    kk_RHSTerm = device_array([n_rhs, n_time_steps], kokkos.float32)
+    copy_to_device(kk_RHSTerm, RHSTerm)
     return kk_RHSTerm, RHSTerm
 
 
-def allocate_rhs_weight(n_rhs, model, memspace=default_memspace, layout=default_layout):
+def allocate_rhs_weight(n_rhs, model):
     nb_points = model.get_number_of_points_per_element()
-    kk_RHSWeights = kokkos.array(
-        [n_rhs, nb_points],
-        dtype=kokkos.float32,
-        space=memspace,
-        layout=layout,
-    )
-    RHSWeights = np.array(kk_RHSWeights, copy=False)
-    for i in range(n_rhs):
-        for j in range(model.get_number_of_points_per_element()):
-            RHSWeights[i, j] = 1 / model.get_number_of_points_per_element()
+    RHSWeights = np.full((n_rhs, nb_points), 1.0 / nb_points, dtype=np.float32)
+    kk_RHSWeights = device_array([n_rhs, nb_points], kokkos.float32)
+    copy_to_device(kk_RHSWeights, RHSWeights)
     return kk_RHSWeights, RHSWeights
 
 
-def allocate_rhs_element(
-    n_rhs, ex, ey, ez, memspace=default_memspace, layout=default_layout
-):
-    kk_RHSElement = kokkos.array(
-        [n_rhs], dtype=kokkos.int32, space=memspace, layout=layout
-    )
-    RHSElement = np.array(kk_RHSElement, copy=False)
+def allocate_rhs_element(n_rhs, ex, ey, ez):
+    RHSElement = np.zeros(n_rhs, dtype=np.int32)
     RHSElement[0] = ex / 2 + ey / 2 * ex + ez / 2 * ey * ex  # one half of slice
     if n_rhs > 1:
         RHSElement[1] = ex / 3 + ey / 2 * ex + ez / 2 * ey * ex  # one third of slice
+    kk_RHSElement = device_array([n_rhs], kokkos.int32)
+    copy_to_device(kk_RHSElement, RHSElement)
     return kk_RHSElement, RHSElement
 
 

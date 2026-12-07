@@ -5,6 +5,7 @@ import numpy as np
 import pyfuntides.model as Model
 import pyfuntides.solver as Solver
 import pytest
+from pyfuntides.views import copy_to_device, device_array, to_numpy
 
 pytestmark = pytest.mark.skipif(
     not hasattr(Model, "CartesianUnstruct2DBuilder_f32_i32"),
@@ -16,11 +17,7 @@ VP = 1500.0  # default vp of the 2-D builder (rho = 1)
 
 def array(shape, dtype=kokkos.float32):
     """Zero Kokkos array in the memory space and layout of the FUnTiDES build."""
-    space = kokkos.DefaultMemorySpace
-    layout = kokkos.LayoutRight if space == kokkos.HostSpace else kokkos.LayoutLeft
-    kk = kokkos.array(list(shape), dtype=dtype, space=space, layout=layout)
-    np.array(kk, copy=False)[...] = 0
-    return kk
+    return device_array(shape, dtype)
 
 
 def build_model(order, ex, ez, lx, lz, free_surface=True):
@@ -44,7 +41,7 @@ def test_model_and_mass(order):
     assert model.get_number_of_points_per_element() == (order + 1) ** 2
     assert model.get_number_of_nodes() == (8 * order + 1) * (4 * order + 1)
     solver = make_solver(order, model)
-    mass = np.array(solver.get_mass_matrix(), copy=False)
+    mass = to_numpy(solver.get_mass_matrix())
     assert mass.sum() == pytest.approx(2000.0 * 1000.0 / VP**2, rel=1e-4)
 
 
@@ -66,9 +63,9 @@ def test_point_source_shot():
 
     src_elem = ex // 2 + (ez // 2) * ex
     term, elem, weights = array([1, n_steps]), array([1], kokkos.int32), array([1, npe])
-    np.array(term, copy=False)[0, :] = ricker
-    np.array(elem, copy=False)[0] = src_elem
-    np.array(weights, copy=False)[0, :] = 1.0 / npe
+    copy_to_device(term, ricker.astype(np.float32)[np.newaxis, :])
+    copy_to_device(elem, src_elem)
+    copy_to_device(weights, 1.0 / npe)
     prev, cur = array([n_node]), array([n_node])
     data = Solver.SEMsolverDataAcoustic(Solver.WavefieldAcoustic(prev, cur),
                                         Solver.RhsAcoustic(term, elem, weights))
@@ -85,7 +82,7 @@ def test_point_source_shot():
     for s in range(n_steps):
         solver.compute_one_step(dt, s, data)
         data.swap_wavefields()
-        p = np.array(data.get_current_field(0), copy=False)
+        p = to_numpy(data.get_current_field(0))
         traces[s] = p[left], p[right]
 
     assert np.isfinite(traces).all() and np.abs(traces).max() > 0
@@ -94,7 +91,7 @@ def test_point_source_shot():
     t_peak = np.argmax(np.abs(traces[:, 0])) * dt
     assert d / VP + 1.0 / f0 - 0.005 < t_peak < d / VP + 1.0 / f0 + 0.05
 
-    p = np.array(data.get_current_field(0), copy=False)
+    p = to_numpy(data.get_current_field(0))
     top = np.isclose(z, H)
     assert top.any() and np.all(p[top] == 0.0)
 

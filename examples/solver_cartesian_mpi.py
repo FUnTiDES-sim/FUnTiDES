@@ -8,6 +8,8 @@ Features:
 - 1D Domain Decomposition (X-axis).
 - 2 Ricker sources placed at 25% and 75% of the domain.
 - Visualization snapshots gathered to Rank 0.
+- Explicit host <-> device copies (pyfuntides.views): the views live in the memory space of the
+  build (device memory on a GPU build), no unified memory needed.
 
 Usage:
   mpirun -n 4 python3 examples/solver_cartesian_mpi.py --ex 200 --snap_interval 20
@@ -17,7 +19,6 @@ import argparse
 import os
 import sys
 import time
-from enum import Enum
 import numpy as np
 import matplotlib.pyplot as plt
 from mpi4py import MPI
@@ -31,6 +32,7 @@ os.environ.setdefault("KOKKOS_NUM_THREADS", "1")
 import kokkos
 import pyfuntides.model as Model
 import pyfuntides.solver as Solver
+from pyfuntides.views import copy_to_device, device_array, from_numpy, to_numpy
 
 comm = MPI.COMM_WORLD
 rank = comm.Get_rank()
@@ -39,21 +41,8 @@ size = comm.Get_size()
 CartesianStructBuilderFI2 = Model.CartesianStructBuilder_f32_i32_O2
 CartesianParams = Model.CartesianParams_f32_i32
 
-class MemSpace(Enum):
-    CPU = "HostSpace"
-    GPU = "CudaUVMSpace"
-
-def select_kokkos_memspace(memspace_arg):
-    # The solver bindings take LayoutLeft views (the layout of the C++ views).
-    if memspace_arg == MemSpace.GPU.name and hasattr(kokkos, 'CudaUVMSpace'):
-        return kokkos.CudaUVMSpace, kokkos.LayoutLeft
-    if memspace_arg == MemSpace.GPU.name and rank == 0:
-        print("WARNING: CudaUVMSpace requested but not found. Falling back to HostSpace.")
-    return kokkos.HostSpace, kokkos.LayoutLeft
-
 def parse_args():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mem", choices=[e.name for e in MemSpace], default="CPU")
     parser.add_argument("--ex", type=int, default=100, help="Total elements in X")
     parser.add_argument("--ey", type=int, default=50, help="Elements in Y")
     parser.add_argument("--ez", type=int, default=50, help="Elements in Z")
@@ -91,40 +80,38 @@ class BoundaryComm:
         # Indices for Right Face (local index nx-1 for X)
         self.idx_right = [(nx-1) + i for i in self.idx_left]
 
-        self.idx_left = np.array(self.idx_left, dtype=np.int32)
-        self.idx_right = np.array(self.idx_right, dtype=np.int32)
+        # Face node indices and exchange buffer, in device memory: the shared values are packed
+        # on the device and only the buffer is copied to and from the host.
         self.buf_size = len(self.idx_left)
+        self.idx_left = from_numpy(np.array(self.idx_left, dtype=np.int32))
+        self.idx_right = from_numpy(np.array(self.idx_right, dtype=np.int32))
+        self.buffer = device_array([self.buf_size], kokkos.float32)
 
-    def sync_accumulate(self, field_view):
+    def _exchange(self, field, face_indices, neighbour):
+        """Add to the face nodes of field the values the neighbour rank holds at the same nodes."""
+        Solver.gather_nodes(field, face_indices, self.buffer)
+        recv = np.zeros(self.buf_size, dtype=np.float32)
+        comm.Sendrecv(sendbuf=to_numpy(self.buffer), dest=neighbour, recvbuf=recv, source=neighbour)
+        copy_to_device(self.buffer, recv)
+        Solver.scatter_add_nodes(field, face_indices, self.buffer)
+
+    def sync_accumulate(self, field):
         """
         Exchange and sum boundary values.
         1. Rank i sends Right -> Rank i+1 receives Left.
         2. Rank i sends Left -> Rank i-1 receives Right.
         """
-        field_view = np.asarray(field_view)  # Kokkos view -> numpy array on the same memory
-
-        # Phase 1: Exchange with Right Neighbor (Rank i <-> Rank i+1)
         if rank < size - 1:
-            recv = np.zeros(self.buf_size, dtype=np.float32)
-            # Send my Right face, Receive neighbor's Left face
-            comm.Sendrecv(sendbuf=field_view[self.idx_right].copy(), dest=rank+1,
-                          recvbuf=recv, source=rank+1)
-            field_view[self.idx_right] += recv # Accumulate
-
-        # Phase 2: Exchange with Left Neighbor (Rank i <-> Rank i-1)
+            self._exchange(field, self.idx_right, rank + 1)
         if rank > 0:
-            recv = np.zeros(self.buf_size, dtype=np.float32)
-            # Send my Left face, Receive neighbor's Right face
-            comm.Sendrecv(sendbuf=field_view[self.idx_left].copy(), dest=rank-1,
-                          recvbuf=recv, source=rank-1)
-            field_view[self.idx_left] += recv # Accumulate
+            self._exchange(field, self.idx_left, rank - 1)
 
 def save_snapshot(field_view, local_nx, ny, nz, t, output_dir):
     """
     Gathers distributed fields to Rank 0, stitches them, and saves an image.
     """
-    # 1. Get local data as numpy array
-    data_1d = np.array(field_view, copy=False)
+    # 1. Copy the local field to the host
+    data_1d = to_numpy(field_view)
 
     try:
         # Reshape to 3D: node index i + j*nx + k*nx*ny (x fastest)
@@ -169,146 +156,143 @@ def save_snapshot(field_view, local_nx, ny, nz, t, output_dir):
         plt.savefig(filename, dpi=100)
         plt.close()
 
-def main():
-    args = parse_args()
-    kokkos.initialize()
-
-    mem_space, layout = select_kokkos_memspace(args.mem)
+def run_simulation(args):
+    """Runs the simulation. All the Kokkos views (and the solver that owns some of them) are
+    local variables: they are released when this function returns, before kokkos.finalize()."""
 
     if rank == 0:
         os.makedirs(args.output_dir, exist_ok=True)
         print(f"--- FUnTiDES MPI Solver ({size} ranks) ---")
-        print(f"Memory Space: {mem_space}")
+        print(f"Memory Space: {kokkos.DefaultMemorySpace}")
         print(f"Grid: {args.ex}x{args.ey}x{args.ez}")
 
+    # 1. Domain Decomposition
+    local_ex, local_lx, origin_x, offset_elem = get_partition_1d(args.ex, 1500.0, rank, size)
+
+    # Local dimensions (SEM Order 2 -> 2 nodes per element + 1 shared)
+    local_nx = local_ex * 2 + 1
+    ny = args.ey * 2 + 1
+    nz = args.ez * 2 + 1
+    n_dof = local_nx * ny * nz
+
+    # Print Local Partition Info
+    print(f"[Rank {rank}] Elements: {local_ex}, Nodes: {local_nx}x{ny}x{nz}, Offset: {offset_elem}")
+    comm.Barrier()
+
+    # 2. Build Model & Solver
+    # Global domain: boundary nodes are classified against it, so that the faces shared with
+    # the neighbour ranks are interior faces, not damping boundaries.
+    builder = CartesianStructBuilderFI2(local_ex, local_lx, args.ey, 1500.0, args.ez, 1500.0,
+                                        False, False, origin_x, 0.0, 0.0,
+                                        global_lx=1500.0, global_ly=1500.0, global_lz=1500.0)
+    model = builder.get_model()
+
+    solver = Solver.create_solver(Solver.MethodType.SEM, Solver.ImplemType.MAKUTU,
+                                  Solver.MeshType.STRUCT, Solver.ModelLocationType.ONELEMENTS,
+                                  Solver.PhysicType.ACOUSTIC, 2)
+
+    # Init internal structures
+    solver.compute_fe_init(model, [0.0]*3, False, 0.0)
+
+    # 3. Physics Assembly (Mass Matrix)
+    # Synchronize mass matrix boundaries once at startup
+    comm_sync = BoundaryComm(local_nx, ny, nz)
+    mass_matrix = solver.get_mass_matrix()
+    comm_sync.sync_accumulate(mass_matrix)
+    # The absorbing terms of the boundary faces are also assembled per rank: sum them on the
+    # nodes shared by two ranks (edges of the interface on the y and z boundaries).
+    comm_sync.sync_accumulate(solver.get_damping_matrix(0))
+
+    # 4. Allocations
+    # Views in the memory space and layout of the bindings (zero-filled)
+    kk_prev = device_array([n_dof], kokkos.float32)
+    kk_curr = device_array([n_dof], kokkos.float32)
+
+    wavefield = Solver.WavefieldAcoustic(kk_prev, kk_curr)
+
+    # 5. Source Setup (2 Sources Distributed)
+    n_sources = 2
+    n_steps = args.n_time_steps
+    kk_rhs_t = device_array([n_sources, n_steps], kokkos.float32)
+    kk_rhs_e = device_array([n_sources], kokkos.int32)
+    kk_rhs_w = device_array([n_sources, 27], kokkos.float32)
+
+    # Generate Source Signal (Ricker)
+    t_vals = np.linspace(0, n_steps*args.dt, n_steps)
+    f0 = 5.0
+    src_sig = (1 - 2*(np.pi*f0*(t_vals-1.2/f0))**2) * np.exp(-(np.pi*f0*(t_vals-1.2/f0))**2)
+    copy_to_device(kk_rhs_t, src_sig.astype(np.float32))
+
+    # Define Source Locations (Global Element Indices)
+    # Source 1: 25% of X
+    # Source 2: 75% of X
+    src_global_locations = [args.ex // 4, 3 * args.ex // 4]
+
+    # Filled on the host, then copied to the device
+    np_rhs_e = np.zeros(n_sources, dtype=np.int32)
+    np_rhs_w = np.zeros((n_sources, 27), dtype=np.float32)
+
+    # Determine if sources are on this rank
+    for i, src_glob in enumerate(src_global_locations):
+        if offset_elem <= src_glob < (offset_elem + local_ex):
+            # Calculate local element index
+            local_elem_x = src_glob - offset_elem
+            # Flatten 3D index: x + y*ex + z*ex*ey
+            elem_idx = local_elem_x + (args.ey//2)*local_ex + (args.ez//2)*local_ex*args.ey
+
+            np_rhs_e[i] = elem_idx
+            np_rhs_w[i, :] = 1.0/27.0 # Distribute weight
+        else:
+            # Not on this rank
+            np_rhs_e[i] = 0
+            np_rhs_w[i, :] = 0.0
+
+    copy_to_device(kk_rhs_e, np_rhs_e)
+    copy_to_device(kk_rhs_w, np_rhs_w)
+
+    rhs = Solver.RhsAcoustic(kk_rhs_t, kk_rhs_e, kk_rhs_w)
+    data = Solver.SEMsolverDataAcoustic(wavefield, rhs)
+
+    # 6. Time Loop
+    comm.Barrier()
+    if rank == 0: print("Starting Simulation...")
+
+    start_time = time.time()
+    for t in range(n_steps):
+        # A. Compute Local Forces
+        solver.compute_forces(args.dt, t, data)
+
+        # B. Synchronize Forces (Assembly)
+        force_vec = solver.get_force_vector(0)
+        comm_sync.sync_accumulate(force_vec)
+
+        # C. Update Solution
+        solver.update_solution_forward(args.dt, data)
+
+        # D. Snapshot
+        if t % args.snap_interval == 0:
+            # Determine which buffer holds the valid data (leapfrog swap logic)
+            # t=0 computes into kk_prev (passed as 'prev' to C++, which writes to 'prev' buffer for next step)
+            # Then swap happens.
+            # Just saving one consistent view (kk_prev or kk_curr) is usually enough for visualization
+            # For strict correctness, we track the active buffer.
+            active = kk_prev if (t % 2 == 0) else kk_curr
+            save_snapshot(active, local_nx, ny, nz, t, args.output_dir)
+            if rank == 0: print(f"Step {t} saved")
+
+        # E. Swap
+        data.swap_wavefields()
+
+    if rank == 0:
+        print(f"Done. Total time: {time.time() - start_time:.2f}s")
+
+
+def main():
+    args = parse_args()
+    kokkos.initialize()
     try:
-        # 1. Domain Decomposition
-        local_ex, local_lx, origin_x, offset_elem = get_partition_1d(args.ex, 1500.0, rank, size)
-
-        # Local dimensions (SEM Order 2 -> 2 nodes per element + 1 shared)
-        local_nx = local_ex * 2 + 1
-        ny = args.ey * 2 + 1
-        nz = args.ez * 2 + 1
-        n_dof = local_nx * ny * nz
-
-        # Print Local Partition Info
-        print(f"[Rank {rank}] Elements: {local_ex}, Nodes: {local_nx}x{ny}x{nz}, Offset: {offset_elem}")
-        comm.Barrier()
-
-        # 2. Build Model & Solver
-        # Global domain: boundary nodes are classified against it, so that the faces shared with
-        # the neighbour ranks are interior faces, not damping boundaries.
-        builder = CartesianStructBuilderFI2(local_ex, local_lx, args.ey, 1500.0, args.ez, 1500.0,
-                                            False, False, origin_x, 0.0, 0.0,
-                                            global_lx=1500.0, global_ly=1500.0, global_lz=1500.0)
-        model = builder.get_model()
-
-        solver = Solver.create_solver(Solver.MethodType.SEM, Solver.ImplemType.MAKUTU,
-                                      Solver.MeshType.STRUCT, Solver.ModelLocationType.ONELEMENTS,
-                                      Solver.PhysicType.ACOUSTIC, 2)
-
-        # Init internal structures
-        solver.compute_fe_init(model, [0.0]*3, False, 0.0)
-
-        # 3. Physics Assembly (Mass Matrix)
-        # Synchronize mass matrix boundaries once at startup
-        comm_sync = BoundaryComm(local_nx, ny, nz)
-        mass_matrix = solver.get_mass_matrix()
-        comm_sync.sync_accumulate(mass_matrix)
-        # The absorbing terms of the boundary faces are also assembled per rank: sum them on the
-        # nodes shared by two ranks (edges of the interface on the y and z boundaries).
-        comm_sync.sync_accumulate(solver.get_damping_matrix(0))
-
-        # 4. Allocations
-        kk_prev = kokkos.array([n_dof], dtype=kokkos.float32, space=mem_space, layout=layout)
-        kk_curr = kokkos.array([n_dof], dtype=kokkos.float32, space=mem_space, layout=layout)
-        np.array(kk_prev, copy=False)[:] = 0.0
-        np.array(kk_curr, copy=False)[:] = 0.0
-
-        wavefield = Solver.WavefieldAcoustic(kk_prev, kk_curr)
-
-        # 5. Source Setup (2 Sources Distributed)
-        n_sources = 2
-        n_steps = args.n_time_steps
-        kk_rhs_t = kokkos.array([n_sources, n_steps], dtype=kokkos.float32, space=mem_space, layout=layout)
-        kk_rhs_e = kokkos.array([n_sources], dtype=kokkos.int32, space=mem_space, layout=layout)
-        kk_rhs_w = kokkos.array([n_sources, 27], dtype=kokkos.float32, space=mem_space, layout=layout)
-
-        # Generate Source Signal (Ricker)
-        t_vals = np.linspace(0, n_steps*args.dt, n_steps)
-        f0 = 5.0
-        src_sig = (1 - 2*(np.pi*f0*(t_vals-1.2/f0))**2) * np.exp(-(np.pi*f0*(t_vals-1.2/f0))**2)
-        np.array(kk_rhs_t, copy=False)[:] = src_sig
-
-        # Define Source Locations (Global Element Indices)
-        # Source 1: 25% of X
-        # Source 2: 75% of X
-        src_global_locations = [args.ex // 4, 3 * args.ex // 4]
-
-        np_rhs_e = np.array(kk_rhs_e, copy=False)
-        np_rhs_w = np.array(kk_rhs_w, copy=False)
-
-        # Determine if sources are on this rank
-        for i, src_glob in enumerate(src_global_locations):
-            if offset_elem <= src_glob < (offset_elem + local_ex):
-                # Calculate local element index
-                local_elem_x = src_glob - offset_elem
-                # Flatten 3D index: x + y*ex + z*ex*ey
-                elem_idx = local_elem_x + (args.ey//2)*local_ex + (args.ez//2)*local_ex*args.ey
-
-                np_rhs_e[i] = elem_idx
-                np_rhs_w[i, :] = 1.0/27.0 # Distribute weight
-            else:
-                # Not on this rank
-                np_rhs_e[i] = 0
-                np_rhs_w[i, :] = 0.0
-
-        rhs = Solver.RhsAcoustic(kk_rhs_t, kk_rhs_e, kk_rhs_w)
-        data = Solver.SEMsolverDataAcoustic(wavefield, rhs)
-
-        # 6. Time Loop
-        comm.Barrier()
-        if rank == 0: print("Starting Simulation...")
-
-        start_time = time.time()
-        for t in range(n_steps):
-            # A. Compute Local Forces
-            solver.compute_forces(args.dt, t, data)
-
-            # B. Synchronize Forces (Assembly)
-            force_vec = solver.get_force_vector(0)
-            comm_sync.sync_accumulate(force_vec)
-
-            # C. Update Solution
-            solver.update_solution_forward(args.dt, data)
-
-            # D. Snapshot
-            if t % args.snap_interval == 0:
-                # Determine which buffer holds the valid data (leapfrog swap logic)
-                # t=0 computes into kk_prev (passed as 'prev' to C++, which writes to 'prev' buffer for next step)
-                # Then swap happens.
-                # Just saving one consistent view (kk_prev or kk_curr) is usually enough for visualization
-                # For strict correctness, we track the active buffer.
-                active = kk_prev if (t % 2 == 0) else kk_curr
-                save_snapshot(active, local_nx, ny, nz, t, args.output_dir)
-                if rank == 0: print(f"Step {t} saved")
-
-            # E. Swap
-            data.swap_wavefields()
-
-        if rank == 0:
-            print(f"Done. Total time: {time.time() - start_time:.2f}s")
-
+        run_simulation(args)
     finally:
-        # Cleanup
-        try:
-            del data, wavefield, rhs, solver, model
-            del np_rhs_e, np_rhs_w, active
-            del kk_prev, kk_curr, kk_rhs_t, kk_rhs_e, kk_rhs_w
-            if 'mass_matrix' in locals(): del mass_matrix
-            if 'force_vec' in locals(): del force_vec
-        except:
-            pass
         kokkos.finalize()
 
 if __name__ == "__main__":

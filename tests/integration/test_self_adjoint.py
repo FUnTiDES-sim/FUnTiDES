@@ -24,6 +24,7 @@ import numpy as np
 import kokkos  # must be imported after matplotlib to avoid conflicts
 import pyfuntides.model as Model
 import pyfuntides.solver as Solver
+from pyfuntides.views import copy_to_device, device_array, device_layout, device_space, to_numpy
 
 # Create alias to use float32 and int32 types
 CartesianStructBuilderFI1 = Model.CartesianStructBuilder_f32_i32_O1
@@ -50,11 +51,11 @@ class MemSpace(Enum):
     CPU : str
         Host memory space ("HostSpace").
     GPU : str
-        CUDA Unified Virtual Memory space ("CudaUVMSpace").
+        Device memory of a GPU build ("CudaSpace").
     """
 
     CPU = "HostSpace"
-    GPU = "CudaUVMSpace"
+    GPU = "CudaSpace"
 
 
 class ModelType(Enum):
@@ -134,13 +135,9 @@ def select_kokkos_memspace(memspace_arg):
         enum_value = MemSpace[memspace_arg]
     except KeyError:
         raise ValueError(f"Unknown python memory space: {memspace_arg}")
-    if enum_value == MemSpace.CPU:
-        memspace = kokkos.HostSpace
-        layout = kokkos.LayoutRight
-    else:
-        memspace = kokkos.CudaUVMSpace
-        layout = kokkos.LayoutLeft
-    return memspace, layout
+    # The bindings take views in the memory space and layout of the build (device memory on a GPU
+    # build): the views are allocated there and filled by explicit copies (pyfuntides.views).
+    return device_space(), device_layout()
 
 
 def get_solver_model_type(model_type):
@@ -596,17 +593,15 @@ def allocate_pressure(n_dof, memspace, layout):
         The numpy array view of the current timestep pressure.
     """
 
-    kk_pnGlobalPrev = kokkos.array(
-        [n_dof], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    pnGlobalPrev = np.array(kk_pnGlobalPrev, copy=False)
+    kk_pnGlobalPrev = device_array([n_dof], kokkos.float32)
+    pnGlobalPrev = to_numpy(kk_pnGlobalPrev)
     pnGlobalPrev[:] = 0.0
-    kk_pnGlobalCurr = kokkos.array(
-        [n_dof], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    pnGlobalCurr = np.array(kk_pnGlobalCurr, copy=False)
+    kk_pnGlobalCurr = device_array([n_dof], kokkos.float32)
+    pnGlobalCurr = to_numpy(kk_pnGlobalCurr)
     pnGlobalCurr[:] = 0.0
 
+    copy_to_device(kk_pnGlobalPrev, pnGlobalPrev)
+    copy_to_device(kk_pnGlobalCurr, pnGlobalCurr)
     return kk_pnGlobalPrev, pnGlobalPrev, kk_pnGlobalCurr, pnGlobalCurr
 
 
@@ -631,17 +626,15 @@ def allocate_displacement(n_dof, memspace, layout):
         The numpy array view of the pressure.
     """
 
-    kk_unGlobalPrev = kokkos.array(
-        [n_dof], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    unGlobalPrev = np.array(kk_unGlobalPrev, copy=False)
+    kk_unGlobalPrev = device_array([n_dof], kokkos.float32)
+    unGlobalPrev = to_numpy(kk_unGlobalPrev)
     unGlobalPrev[:] = 0.0
-    kk_unGlobalCurr = kokkos.array(
-        [n_dof], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    unGlobalCurr = np.array(kk_unGlobalCurr, copy=False)
+    kk_unGlobalCurr = device_array([n_dof], kokkos.float32)
+    unGlobalCurr = to_numpy(kk_unGlobalCurr)
     unGlobalCurr[:] = 0.0
 
+    copy_to_device(kk_unGlobalPrev, unGlobalPrev)
+    copy_to_device(kk_unGlobalCurr, unGlobalCurr)
     return kk_unGlobalPrev, unGlobalPrev, kk_unGlobalCurr, unGlobalCurr
 
 
@@ -675,10 +668,8 @@ def allocate_rhs_term(n_rhs, n_time_steps, dt, f0, memspace, layout, src_file=No
         The numpy array view of the source term.
     """
 
-    kk_RHSTerm = kokkos.array(
-        [n_rhs, n_time_steps], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    RHSTerm = np.array(kk_RHSTerm, copy=False)
+    kk_RHSTerm = device_array([n_rhs, n_time_steps], kokkos.float32)
+    RHSTerm = to_numpy(kk_RHSTerm)
     RHSTerm[:,:] = 0.0
     if src_file is not None:
         if len(src_file)==n_rhs:
@@ -720,6 +711,7 @@ def allocate_rhs_term(n_rhs, n_time_steps, dt, f0, memspace, layout, src_file=No
                     src_file[j].write(f"{i+1} {RHSTerm[j, i+1]}\n")
         for j in range(n_rhs):
             src_file[j].close()
+    copy_to_device(kk_RHSTerm, RHSTerm)
     return kk_RHSTerm, RHSTerm
 
 
@@ -747,18 +739,14 @@ def allocate_rhs_weight(n_rhs, model, memspace, layout):
     """
 
     nb_points = model.get_number_of_points_per_element()
-    kk_RHSWeights = kokkos.array(
-        [n_rhs, nb_points],
-        dtype=kokkos.float32,
-        space=memspace,
-        layout=layout,
-    )
-    RHSWeights = np.array(kk_RHSWeights, copy=False)
+    kk_RHSWeights = device_array([n_rhs, nb_points], kokkos.float32)
+    RHSWeights = to_numpy(kk_RHSWeights)
     RHSWeights[:, :] = 0.
     for i in range(n_rhs):
         ##Source taken on first node of element
         RHSWeights[i, :] = 0.
         RHSWeights[i, 0] = 1.
+    copy_to_device(kk_RHSWeights, RHSWeights)
     return kk_RHSWeights, RHSWeights
 
 
@@ -786,19 +774,15 @@ def allocate_rcv_weight(n_rcv, model, memspace, layout):
     """
 
     nb_points = model.get_number_of_points_per_element()
-    kk_RCVWeights = kokkos.array(
-        [n_rcv, nb_points],
-        dtype=kokkos.float32,
-        space=memspace,
-        layout=layout,
-    )
-    RCVWeights = np.array(kk_RCVWeights, copy=False)
+    kk_RCVWeights = device_array([n_rcv, nb_points], kokkos.float32)
+    RCVWeights = to_numpy(kk_RCVWeights)
     RCVWeights[:, :] = 0.
     for i in range(n_rcv):
         ##Receiver taken on first node of element
         RCVWeights[i, :] = 0.
         RCVWeights[i, 0] = 1.
             
+    copy_to_device(kk_RCVWeights, RCVWeights)
     return kk_RCVWeights, RCVWeights
 
 
@@ -825,15 +809,14 @@ def allocate_rhs_element(n_rhs, ex, ey, ez, memspace, layout):
         The numpy array view of the element indices.
     """
 
-    kk_RHSElement = kokkos.array(
-        [n_rhs], dtype=kokkos.int32, space=memspace, layout=layout
-    )
-    RHSElement = np.array(kk_RHSElement, copy=False)
+    kk_RHSElement = device_array([n_rhs], kokkos.int32)
+    RHSElement = to_numpy(kk_RHSElement)
     RHSElement[:] =  0.
     ##For sources at 1/3 of first axis and middle of the 2 others
     for i in range(n_rhs) :
         RHSElement[i] =  ez / 3 + (i+1) * ey / (2*n_rhs) * ex +  ex / 2 * ey * ez
 
+    copy_to_device(kk_RHSElement, RHSElement)
     return kk_RHSElement, RHSElement
 
 
@@ -860,14 +843,13 @@ def allocate_rcv_element(n_rcv, ex, ey, ez, memspace, layout):
         The numpy array view of the element indices.
     """
 
-    kk_RCVElement = kokkos.array(
-        [n_rcv], dtype=kokkos.int32, space=memspace, layout=layout
-    )
-    RCVElement = np.array(kk_RCVElement, copy=False)
+    kk_RCVElement = device_array([n_rcv], kokkos.int32)
+    RCVElement = to_numpy(kk_RCVElement)
     RCVElement[:] =  0.
     ##For rcv at 2/3 of first axis and middle of the 2 others
     for i in range(n_rcv) :
         RCVElement[i] = 2 * ex / 3 + (i+1) * ey / (2*n_rcv) * ex + ez / 2 * ey * ex
+    copy_to_device(kk_RCVElement, RCVElement)
     return kk_RCVElement, RCVElement
 
 
@@ -1002,6 +984,11 @@ def compute_step_acoustic(
     compute_one_step(solver, truedt, time_sample, data, forward)
     iter_time = time.time() - iter_start
     iteration_times.append(iter_time)
+    # Host copies of the fields (the views may be in device memory), read for the receivers
+    # and the plots below
+    if time_sample % 100 == 0 or it % 2 == 1:
+        pnGlobalPrev = to_numpy(pnGlobalPrev)
+        pnGlobalCurr = to_numpy(pnGlobalCurr)
     if time_sample % 1000 == 0:
         print(f"Average iteration time: {np.mean(iteration_times):.4f} seconds")
         print()
@@ -1081,6 +1068,11 @@ def compute_step_elastic(
     compute_one_step(solver, truedt, time_sample, data, forward)
     iter_time = time.time() - iter_start
     iteration_times.append(iter_time)
+    # Host copies of the fields (the views may be in device memory), read for the receivers
+    # and the plots below
+    if time_sample % 10 == 0 or it % 2 == 1:
+        uxnGlobalPrev, uynGlobalPrev, uznGlobalPrev = (to_numpy(v) for v in (uxnGlobalPrev, uynGlobalPrev, uznGlobalPrev))
+        uxnGlobalCurr, uynGlobalCurr, uznGlobalCurr = (to_numpy(v) for v in (uxnGlobalCurr, uynGlobalCurr, uznGlobalCurr))
     if time_sample % 1000 == 0:
         print(f"Average iteration time: {np.mean(iteration_times):.4f} seconds")
         print()
@@ -1144,12 +1136,13 @@ def run_acoustic(model, solver, dt, n_time_steps, kk_RHSTerm, kk_pnGlobalPrev, k
 
     # Loop over time steps
     print(f"nb receivers:{kk_RCVElement.shape[0]}")
+    rcv_elements = to_numpy(kk_RCVElement)
     for i in range(kk_RCVElement.shape[0]):
         fname=f"{prefix}rcv_P{i}"
         filei=open(fname,'w+')
         rcv_files.append(filei)
         rcv_fname.append(fname)
-        rcv_nodes.append(model.global_node_index(kk_RCVElement[i],0,0,0))
+        rcv_nodes.append(model.global_node_index(int(rcv_elements[i]),0,0,0))
 
     it=0
     for time_sample in time_list:
@@ -1197,6 +1190,7 @@ def run_elastic(model, solver, dt, n_time_steps, kk_RHSTermx, kk_RHSTermy, kk_RH
     rcv_nodes=[]
 
     # Loop over time steps
+    rcv_elements = to_numpy(kk_RCVElement)
     for i in range(kk_RCVElement.shape[0]):
         fileiX=open(f"{prefix}rcv_Ux{i}",'w+')
         fileiY=open(f"{prefix}rcv_Uy{i}",'w+')
@@ -1204,7 +1198,7 @@ def run_elastic(model, solver, dt, n_time_steps, kk_RHSTermx, kk_RHSTermy, kk_RH
         rcv_files.append(fileiX)
         rcv_files.append(fileiY)
         rcv_files.append(fileiZ)
-        rcv_nodes.append(model.global_node_index(kk_RCVElement[i],0,0,0))
+        rcv_nodes.append(model.global_node_index(int(rcv_elements[i]),0,0,0))
 
     it=0
     for time_sample in time_list:
@@ -1490,16 +1484,16 @@ def test_self_adjoint(sa_debug,on_nodes,is_elastic,is_backward,f0,dt,n_time_step
         
     prefix="shot2_"
     if is_elastic:
-        uxnGlobalPrev[:] = 0.0
-        uynGlobalPrev[:] = 0.0
-        uznGlobalPrev[:] = 0.0
-        uxnGlobalCurr[:] = 0.0
-        uynGlobalCurr[:] = 0.0
-        uznGlobalCurr[:] = 0.0
+        copy_to_device(kk_uxnGlobalPrev, 0.0)
+        copy_to_device(kk_uynGlobalPrev, 0.0)
+        copy_to_device(kk_uznGlobalPrev, 0.0)
+        copy_to_device(kk_uxnGlobalCurr, 0.0)
+        copy_to_device(kk_uynGlobalCurr, 0.0)
+        copy_to_device(kk_uznGlobalCurr, 0.0)
         run_elastic(model, solver, dt, n_time_steps, kk_RHSTermx, kk_RHSTermy, kk_RHSTermz, kk_uxnGlobalPrev, kk_uynGlobalPrev, kk_uznGlobalPrev, kk_uxnGlobalCurr, kk_uynGlobalCurr, kk_uznGlobalCurr, kk_RCVElement, kk_RCVWeights, kk_RHSElement, kk_RHSWeights, is_backward, im, iteration_times, ndim, prefix)
     else:
-        pnGlobalPrev[:] = 0.0
-        pnGlobalCurr[:] = 0.0
+        copy_to_device(kk_pnGlobalPrev, 0.0)
+        copy_to_device(kk_pnGlobalCurr, 0.0)
         run_acoustic(model, solver, dt, n_time_steps, kk_RHSTerm, kk_pnGlobalPrev, kk_pnGlobalCurr, kk_RCVElement, kk_RCVWeights, kk_RHSElement, kk_RHSWeights, is_backward, im, iteration_times, ndim, prefix)
 
     # Print final timing statistics

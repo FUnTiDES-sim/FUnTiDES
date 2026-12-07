@@ -13,13 +13,6 @@ import numpy as np
 from mpi4py import MPI
 import matplotlib.pyplot as plt
 
-# Try importing CuPy for GPU-Direct support
-try:
-    import cupy as cp
-    HAS_CUPY = True
-except ImportError:
-    HAS_CUPY = False
-
 comm = MPI.COMM_WORLD
 rank = comm.Get_rank()
 size = comm.Get_size()
@@ -39,6 +32,7 @@ os.environ["HIP_VISIBLE_DEVICES"] = str(local_rank)
 import kokkos
 import pyfuntides.model as Model
 import pyfuntides.solver as Solver
+from pyfuntides.views import copy_to_device, device_array, from_numpy, to_numpy
 
 Partitioner = Model.CartesianXPartitioner_f32_i32
 Params = Model.CartesianParams_f32_i32
@@ -60,43 +54,26 @@ class GhostExchanger:
                 indices_left.append(0 + j * nx_val + k * nx_val * ny_val)
                 indices_right.append((nx_val - 1) + j * nx_val + k * nx_val * ny_val)
 
-        if HAS_CUPY:
-            self.idx_l = cp.array(indices_left, dtype=np.int32)
-            self.idx_r = cp.array(indices_right, dtype=np.int32)
-        else:
-            self.idx_l = np.array(indices_left, dtype=np.int32)
-            self.idx_r = np.array(indices_right, dtype=np.int32)
-
+        # Face node indices and exchange buffer, in device memory: the shared values are packed
+        # on the device and only the buffer is copied to and from the host.
+        self.idx_l = from_numpy(np.array(indices_left, dtype=np.int32))
+        self.idx_r = from_numpy(np.array(indices_right, dtype=np.int32))
         self.buf_size = len(indices_left)
+        self.buffer = device_array([self.buf_size], kokkos.float32)
 
-    def sync_accumulate(self, field_array):
-        if HAS_CUPY:
-            d_field = cp.array(field_array, copy=False)
-            if self.rank < self.size - 1:
-                d_send_r = d_field[self.idx_r]
-                d_recv_r = cp.empty_like(d_send_r)
-                self.comm.Sendrecv(sendbuf=d_send_r, dest=self.rank+1, recvbuf=d_recv_r, source=self.rank+1)
-                d_field[self.idx_r] += d_recv_r
+    def _exchange(self, field, face_indices, neighbour):
+        """Add to the face nodes of field the values the neighbour rank holds at the same nodes."""
+        Solver.gather_nodes(field, face_indices, self.buffer)
+        recv_buf = np.zeros(self.buf_size, dtype=np.float32)
+        self.comm.Sendrecv(sendbuf=to_numpy(self.buffer), dest=neighbour, recvbuf=recv_buf, source=neighbour)
+        copy_to_device(self.buffer, recv_buf)
+        Solver.scatter_add_nodes(field, face_indices, self.buffer)
 
-            if self.rank > 0:
-                d_send_l = d_field[self.idx_l]
-                d_recv_l = cp.empty_like(d_send_l)
-                self.comm.Sendrecv(sendbuf=d_send_l, dest=self.rank-1, recvbuf=d_recv_l, source=self.rank-1)
-                d_field[self.idx_l] += d_recv_l
-            cp.cuda.Stream.null.synchronize()
-        else:
-            field_array = np.asarray(field_array)  # Kokkos view -> numpy array on the same memory
-            if self.rank < self.size - 1:
-                send_buf = field_array[self.idx_r].copy()
-                recv_buf = np.zeros(self.buf_size, dtype=np.float32)
-                self.comm.Sendrecv(sendbuf=send_buf, dest=self.rank+1, recvbuf=recv_buf, source=self.rank+1)
-                field_array[self.idx_r] += recv_buf
-
-            if self.rank > 0:
-                send_buf = field_array[self.idx_l].copy()
-                recv_buf = np.zeros(self.buf_size, dtype=np.float32)
-                self.comm.Sendrecv(sendbuf=send_buf, dest=self.rank-1, recvbuf=recv_buf, source=self.rank-1)
-                field_array[self.idx_l] += recv_buf
+    def sync_accumulate(self, field):
+        if self.rank < self.size - 1:
+            self._exchange(field, self.idx_r, self.rank + 1)
+        if self.rank > 0:
+            self._exchange(field, self.idx_l, self.rank - 1)
 
 def save_snapshot_distributed(field, nx, ny, nz, t, output_dir):
     t_io_start = time.time()
@@ -137,15 +114,6 @@ def run_simulation(args):
 
     # --- START INIT TIMER ---
     t_init_start = time.time()
-
-    layout = kokkos.LayoutRight
-    mem_space = kokkos.HostSpace
-    if hasattr(kokkos, 'CudaUVMSpace'):
-        mem_space = kokkos.CudaUVMSpace
-        layout = kokkos.LayoutLeft
-    elif hasattr(kokkos, 'HipSpace'):
-        mem_space = kokkos.HipSpace
-        layout = kokkos.LayoutLeft
 
     H_SIZE = 5.0
 
@@ -203,32 +171,28 @@ def run_simulation(args):
     # nodes shared by two ranks (edges of the interface on the y and z boundaries).
     exchanger.sync_accumulate(solver.get_damping_matrix(0))
 
-    kk_prev = kokkos.array([n_nodes_local], dtype=kokkos.float32, space=mem_space, layout=layout)
-    kk_curr = kokkos.array([n_nodes_local], dtype=kokkos.float32, space=mem_space, layout=layout)
-    np.array(kk_prev, copy=False)[:] = 0.0
-    np.array(kk_curr, copy=False)[:] = 0.0
+    # Views in the memory space and layout of the bindings (zero-filled)
+    kk_prev = device_array([n_nodes_local], kokkos.float32)
+    kk_curr = device_array([n_nodes_local], kokkos.float32)
 
     wavefield = Solver.WavefieldAcoustic(kk_prev, kk_curr)
 
     n_rhs = 1
-    kk_rhs_t = kokkos.array([n_rhs, args.steps], dtype=kokkos.float32, space=mem_space, layout=layout)
-    kk_rhs_e = kokkos.array([n_rhs], dtype=kokkos.int32, space=mem_space, layout=layout)
-    kk_rhs_w = kokkos.array([n_rhs, 27], dtype=kokkos.float32, space=mem_space, layout=layout)
+    kk_rhs_t = device_array([n_rhs, args.steps], kokkos.float32)
+    kk_rhs_e = device_array([n_rhs], kokkos.int32)
+    kk_rhs_w = device_array([n_rhs, 27], kokkos.float32)
 
     t_axis = np.linspace(0, 1.0, args.steps)
     f0 = 5.0
     t_peak = 0.15 + (rank * 0.05)
     src_val = (1 - 2*(np.pi*f0*(t_axis-t_peak))**2) * np.exp(-(np.pi*f0*(t_axis-t_peak))**2)
-    np_rhs_t = np.array(kk_rhs_t, copy=False)
-    np_rhs_t[0, :] = src_val.astype(np.float32)
+    copy_to_device(kk_rhs_t, src_val.astype(np.float32)[np.newaxis, :])
     lex = local_params.ex
     ley = local_params.ey
     lez = local_params.ez
     center_idx = (lex // 2) + (ley // 2) * lex + (lez // 2) * lex * ley
-    np_rhs_e = np.array(kk_rhs_e, copy=False)
-    np_rhs_e[0] = center_idx
-    np_rhs_w = np.array(kk_rhs_w, copy=False)
-    np_rhs_w[0, :] = 1.0 / 27.0
+    copy_to_device(kk_rhs_e, center_idx)
+    copy_to_device(kk_rhs_w, 1.0 / 27.0)
 
     rhs = Solver.RhsAcoustic(kk_rhs_t, kk_rhs_e, kk_rhs_w)
     data = Solver.SEMsolverDataAcoustic(wavefield, rhs)
@@ -263,7 +227,7 @@ def run_simulation(args):
 
         if not args.benchmark and t % 100 == 0:
             if rank == 0: print(f"Step {t}", flush=True)
-            active_field = np.array(kk_curr, copy=False)
+            active_field = to_numpy(kk_curr)
             # IO function has its own internal timer
             t_io = save_snapshot_distributed(active_field, nx, ny, nz, t, "snapshots")
             total_io_time += t_io

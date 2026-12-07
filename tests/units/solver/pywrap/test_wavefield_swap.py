@@ -18,16 +18,23 @@ import numpy as np
 import pytest
 
 import pyfuntides.solver as Solver
+from pyfuntides.views import copy_to_device, device_array, to_numpy
 
 N = 50
-MEM = kokkos.HostSpace
-LAY = kokkos.LayoutRight
 
 
 def _alloc(value, name):
-    kk = kokkos.array([N], dtype=kokkos.float32, space=MEM, layout=LAY)
-    np.array(kk, copy=False)[:] = value
+    # View in the memory space of the bindings (device memory on a GPU build), filled by copy
+    kk = device_array([N], kokkos.float32)
+    copy_to_device(kk, value)
     return kk
+
+
+def _set_first(view, value):
+    """Write view[0] = value through a host copy."""
+    host = to_numpy(view)
+    host[0] = value
+    copy_to_device(view, host)
 
 
 # ---------------------------------------------------------------------------
@@ -60,9 +67,9 @@ class TestWavefieldAcousticThreeBuffer:
         prev_field = wavefield.get_previous_field(0)
         prevprev_field = wavefield.get_prevprev_field(0)
         
-        assert np.allclose(np.array(curr_field, copy=False), 3.0)
-        assert np.allclose(np.array(prev_field, copy=False), 2.0)
-        assert np.allclose(np.array(prevprev_field, copy=False), 1.0)
+        assert np.allclose(to_numpy(curr_field), 3.0)
+        assert np.allclose(to_numpy(prev_field), 2.0)
+        assert np.allclose(to_numpy(prevprev_field), 1.0)
 
     def test_three_swaps_restore_state(self):
         """Three swaps on 3-buffer ring should restore original state."""
@@ -77,9 +84,9 @@ class TestWavefieldAcousticThreeBuffer:
         prev_field = wavefield.get_previous_field(0)
         prevprev_field = wavefield.get_prevprev_field(0)
         
-        assert np.allclose(np.array(curr_field, copy=False), 2.0)
-        assert np.allclose(np.array(prev_field, copy=False), 1.0)
-        assert np.allclose(np.array(prevprev_field, copy=False), 3.0)
+        assert np.allclose(to_numpy(curr_field), 2.0)
+        assert np.allclose(to_numpy(prev_field), 1.0)
+        assert np.allclose(to_numpy(prevprev_field), 3.0)
 
     def test_no_data_copy(self):
         """swap() should not copy data, only swap view handles."""
@@ -88,10 +95,10 @@ class TestWavefieldAcousticThreeBuffer:
         
         # Modify through prevprev field accessor
         prevprev_field = wavefield.get_prevprev_field(0)
-        np.array(prevprev_field, copy=False)[0] = 999.0
+        _set_first(prevprev_field, 999.0)
         
         # Should be visible through original kk_prev buffer (which is now prevprev)
-        assert np.array(self.kk_prev, copy=False)[0] == pytest.approx(999.0)
+        assert to_numpy(self.kk_prev)[0] == pytest.approx(999.0)
 
 
 # ---------------------------------------------------------------------------
@@ -138,12 +145,12 @@ class TestWavefieldElasticThreeBuffer:
         wavefield.swap()
         
         # After rotation: curr←prevprev, prev←curr, prevprev←prev
-        assert np.allclose(np.array(wavefield.get_current_field(0), copy=False), 3.0)  # ux
-        assert np.allclose(np.array(wavefield.get_current_field(1), copy=False), 6.0)  # uy
-        assert np.allclose(np.array(wavefield.get_current_field(2), copy=False), 9.0)  # uz
+        assert np.allclose(to_numpy(wavefield.get_current_field(0)), 3.0)  # ux
+        assert np.allclose(to_numpy(wavefield.get_current_field(1)), 6.0)  # uy
+        assert np.allclose(to_numpy(wavefield.get_current_field(2)), 9.0)  # uz
         
-        assert np.allclose(np.array(wavefield.get_previous_field(0), copy=False), 2.0)  # ux
-        assert np.allclose(np.array(wavefield.get_prevprev_field(0), copy=False), 1.0)  # ux
+        assert np.allclose(to_numpy(wavefield.get_previous_field(0)), 2.0)  # ux
+        assert np.allclose(to_numpy(wavefield.get_prevprev_field(0)), 1.0)  # ux
 
     def test_three_swaps_restore_state(self):
         """Three swaps should restore original state for all components."""
@@ -158,9 +165,9 @@ class TestWavefieldElasticThreeBuffer:
         wavefield.swap()
         
         # Back to original state
-        assert np.allclose(np.array(wavefield.get_current_field(0), copy=False), 2.0)
-        assert np.allclose(np.array(wavefield.get_previous_field(0), copy=False), 1.0)
-        assert np.allclose(np.array(wavefield.get_prevprev_field(0), copy=False), 3.0)
+        assert np.allclose(to_numpy(wavefield.get_current_field(0)), 2.0)
+        assert np.allclose(to_numpy(wavefield.get_previous_field(0)), 1.0)
+        assert np.allclose(to_numpy(wavefield.get_prevprev_field(0)), 3.0)
 
 
 # ---------------------------------------------------------------------------
@@ -191,8 +198,8 @@ class TestWavefieldAcousticTwoBuffer:
         curr_field = wavefield.get_current_field(0)
         prev_field = wavefield.get_previous_field(0)
         
-        assert np.allclose(np.array(curr_field, copy=False), 1.0)
-        assert np.allclose(np.array(prev_field, copy=False), 2.0)
+        assert np.allclose(to_numpy(curr_field), 1.0)
+        assert np.allclose(to_numpy(prev_field), 2.0)
 
     def test_two_swaps_restore_state(self):
         """Two swaps on 2-buffer ring should restore original state."""
@@ -205,8 +212,8 @@ class TestWavefieldAcousticTwoBuffer:
         curr_field = wavefield.get_current_field(0)
         prev_field = wavefield.get_previous_field(0)
         
-        assert np.allclose(np.array(curr_field, copy=False), 2.0)
-        assert np.allclose(np.array(prev_field, copy=False), 1.0)
+        assert np.allclose(to_numpy(curr_field), 2.0)
+        assert np.allclose(to_numpy(prev_field), 1.0)
 
     def test_no_data_copy_two_buffer(self):
         """swap() should not copy data in 2-buffer mode."""
@@ -215,10 +222,10 @@ class TestWavefieldAcousticTwoBuffer:
         
         # Modify through prev field accessor
         prev_field = wavefield.get_previous_field(0)
-        np.array(prev_field, copy=False)[0] = 999.0
+        _set_first(prev_field, 999.0)
         
         # Should be visible through original kk_curr buffer (which is now prev)
-        assert np.array(self.kk_curr, copy=False)[0] == pytest.approx(999.0)
+        assert to_numpy(self.kk_curr)[0] == pytest.approx(999.0)
 
 
 # ---------------------------------------------------------------------------
@@ -262,13 +269,13 @@ class TestWavefieldElasticTwoBuffer:
         wavefield.swap()
         
         # After swap: curr←prev, prev←curr
-        assert np.allclose(np.array(wavefield.get_current_field(0), copy=False), 1.0)  # ux
-        assert np.allclose(np.array(wavefield.get_current_field(1), copy=False), 4.0)  # uy
-        assert np.allclose(np.array(wavefield.get_current_field(2), copy=False), 7.0)  # uz
+        assert np.allclose(to_numpy(wavefield.get_current_field(0)), 1.0)  # ux
+        assert np.allclose(to_numpy(wavefield.get_current_field(1)), 4.0)  # uy
+        assert np.allclose(to_numpy(wavefield.get_current_field(2)), 7.0)  # uz
         
-        assert np.allclose(np.array(wavefield.get_previous_field(0), copy=False), 2.0)  # ux
-        assert np.allclose(np.array(wavefield.get_previous_field(1), copy=False), 5.0)  # uy
-        assert np.allclose(np.array(wavefield.get_previous_field(2), copy=False), 8.0)  # uz
+        assert np.allclose(to_numpy(wavefield.get_previous_field(0)), 2.0)  # ux
+        assert np.allclose(to_numpy(wavefield.get_previous_field(1)), 5.0)  # uy
+        assert np.allclose(to_numpy(wavefield.get_previous_field(2)), 8.0)  # uz
 
     def test_two_swaps_restore_state(self):
         """Two swaps should restore original state for all components."""
@@ -282,8 +289,8 @@ class TestWavefieldElasticTwoBuffer:
         wavefield.swap()
         
         # Back to original state
-        assert np.allclose(np.array(wavefield.get_current_field(0), copy=False), 2.0)
-        assert np.allclose(np.array(wavefield.get_previous_field(0), copy=False), 1.0)
-        assert np.allclose(np.array(wavefield.get_current_field(1), copy=False), 5.0)
-        assert np.allclose(np.array(wavefield.get_previous_field(1), copy=False), 4.0)
+        assert np.allclose(to_numpy(wavefield.get_current_field(0)), 2.0)
+        assert np.allclose(to_numpy(wavefield.get_previous_field(0)), 1.0)
+        assert np.allclose(to_numpy(wavefield.get_current_field(1)), 5.0)
+        assert np.allclose(to_numpy(wavefield.get_previous_field(1)), 4.0)
 

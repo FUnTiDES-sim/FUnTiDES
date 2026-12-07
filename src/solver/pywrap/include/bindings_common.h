@@ -124,15 +124,17 @@ inline void bind_solver_base(py::module_& m) {
       .def(
           "set_sls_attenuation",
           [](Solver& self, const std::vector<float>& freqs, const std::vector<float>& coeffs) {
+            // The views are in device memory: filled by a copy from the host vectors.
+            using HostF = Kokkos::View<const float*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
             vectorReal vf;
             if (!freqs.empty()) {
               vf = allocateVector<vectorReal>(freqs.size(), "sls_freqs");
-              for (size_t i = 0; i < freqs.size(); ++i) vf[i] = freqs[i];
+              Kokkos::deep_copy(vf, HostF(freqs.data(), freqs.size()));
             }
             vectorReal vc;
             if (!coeffs.empty()) {
               vc = allocateVector<vectorReal>(coeffs.size(), "sls_coeffs");
-              for (size_t i = 0; i < coeffs.size(); ++i) vc[i] = coeffs[i];
+              Kokkos::deep_copy(vc, HostF(coeffs.data(), coeffs.size()));
             }
             self.setSLSAttenuation(vf, vc);
           },

@@ -14,6 +14,7 @@ import pyfuntides.model as Model
 import pyfuntides.solver as Solver
 import pytest
 import solver_utils as Utils
+from pyfuntides.views import copy_to_device, device_array, to_numpy
 
 
 class SmallDomain:
@@ -68,21 +69,14 @@ def _run_acoustic_simulation(solver, sd, n_steps=200, dt=0.001):
     # Impulse at center node
     center = sd.n_dof // 2
     pCurr[center] = 1.0
+    copy_to_device(kk_pCurr, pCurr)
 
     n_rhs = 1
     kk_rhsElem, _ = Utils.allocate_rhs_element(n_rhs, sd.ex, sd.ey, sd.ez)
     npp = (sd.order + 1) ** 3
-    kk_rhsWeights = kokkos.array(
-        [n_rhs, npp], dtype=kokkos.float32, space=kokkos.HostSpace, layout=kokkos.LayoutRight
-    )
-    ws = np.array(kk_rhsWeights, copy=False)
-    ws[:] = 0.0
-
-    kk_rhsTerm = kokkos.array(
-        [n_rhs, n_steps], dtype=kokkos.float32, space=kokkos.HostSpace, layout=kokkos.LayoutRight
-    )
-    rt = np.array(kk_rhsTerm, copy=False)
-    rt[:] = 0.0
+    # Zero weights and source term: the field is driven by the initial impulse only
+    kk_rhsWeights = device_array([n_rhs, npp], kokkos.float32)
+    kk_rhsTerm = device_array([n_rhs, n_steps], kokkos.float32)
 
     wavefield = Solver.WavefieldAcoustic(kk_pPrev, kk_pCurr)
     rhs = Solver.RhsAcoustic(kk_rhsTerm, kk_rhsElem, kk_rhsWeights)
@@ -93,7 +87,7 @@ def _run_acoustic_simulation(solver, sd, n_steps=200, dt=0.001):
         solver.update_solution_forward(dt, data)
         data.swap_wavefields()
 
-    field = np.array(kk_pCurr, copy=False)
+    field = to_numpy(kk_pCurr)
     return np.linalg.norm(field)
 
 

@@ -33,4 +33,8 @@ function(install_pyfuntides_package)
   set(_init_py "${CMAKE_CURRENT_BINARY_DIR}/pyfuntides_init/__init__.py")
   file(WRITE "${_init_py}" "")
   install(FILES "${_init_py}" DESTINATION ${PYFUNTIDES_INSTALL_DIR})
+
+  # Pure Python modules of the package (pyfuntides.views: explicit host <-> device copies)
+  file(GLOB _pyfuntides_py "${PROJECT_SOURCE_DIR}/src/python/pyfuntides/*.py")
+  install(FILES ${_pyfuntides_py} DESTINATION ${PYFUNTIDES_INSTALL_DIR})
 endfunction()

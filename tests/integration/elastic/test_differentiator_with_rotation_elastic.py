@@ -17,9 +17,8 @@ import pytest
 import pyfuntides.solver as Solver
 import pyfuntides.gradient as Gradient
 import pyfuntides.model as Model
+from pyfuntides.views import copy_to_device, device_array, to_numpy
 
-MEM     = kokkos.HostSpace
-LAY     = kokkos.LayoutRight
 BUILDER = Model.CartesianStructBuilder_f32_i32_O1
 
 # Test configuration
@@ -38,8 +37,8 @@ PHYS = Solver.PhysicType.ELASTIC
 
 def _alloc(value, name):
     """Allocate and initialize a Kokkos view."""
-    kk = kokkos.array([N_DOF], dtype=kokkos.float32, space=MEM, layout=LAY)
-    np.array(kk, copy=False)[:] = value
+    kk = device_array([N_DOF], kokkos.float32)
+    copy_to_device(kk, value)
     return kk
 
 
@@ -110,21 +109,19 @@ class TestDifferentiatorWithRotationElastic:
         for t in range(N_TIME_STEPS - 1, -1, -1):
             # Step 1: Load forward snapshot (uniform displacement)
             snapshot_value = 100.0 + t * 50.0
-            np.array(self.kk_ux_fwd, copy=False)[:] = snapshot_value
-            np.array(self.kk_uy_fwd, copy=False)[:] = snapshot_value * 0.5
-            np.array(self.kk_uz_fwd, copy=False)[:] = snapshot_value * 0.25
+            copy_to_device(self.kk_ux_fwd, snapshot_value)
+            copy_to_device(self.kk_uy_fwd, snapshot_value * 0.5)
+            copy_to_device(self.kk_uz_fwd, snapshot_value * 0.25)
 
             # Step 2: Simulate leapfrog update on adjoint wavefield
             for comp_idx in range(3):
-                np.array(
-                    self.adj_wavefield.get_previous_field(comp_idx), copy=False
-                )[:] += t * 10.0
-                np.array(
-                    self.adj_wavefield.get_current_field(comp_idx), copy=False
-                )[:] += t * 5.0
+                prev_view = self.adj_wavefield.get_previous_field(comp_idx)
+                copy_to_device(prev_view, to_numpy(prev_view) + t * 10.0)
+                curr_view = self.adj_wavefield.get_current_field(comp_idx)
+                copy_to_device(curr_view, to_numpy(curr_view) + t * 5.0)
 
             # Capture state before gradient computation
-            grad_before_rho = np.array(self.kk_grad_rho, copy=False).copy()
+            grad_before_rho = to_numpy(self.kk_grad_rho).copy()
 
             # Step 3: Swap adjoint wavefield (3-way rotation)
             self.adj_wavefield.swap()
@@ -148,12 +145,10 @@ class TestDifferentiatorWithRotationElastic:
             dt2_views = [kk_ux_dt2, kk_uy_dt2, kk_uz_dt2]
 
             for comp_idx in range(3):
-                curr = np.array(adj_curr_views[comp_idx], copy=False)
-                prev = np.array(adj_prev_views[comp_idx], copy=False)
-                prevprev = np.array(adj_pp_views[comp_idx], copy=False)
-                np.array(dt2_views[comp_idx], copy=False)[:] = (
-                    (curr - 2.0 * prev + prevprev) / (DT * DT)
-                )
+                curr = to_numpy(adj_curr_views[comp_idx])
+                prev = to_numpy(adj_prev_views[comp_idx])
+                prevprev = to_numpy(adj_pp_views[comp_idx])
+                copy_to_device(dt2_views[comp_idx], (curr - 2.0 * prev + prevprev) / (DT * DT))
 
             # Step 5: Build gradient data structures
             fwd_view = Gradient.WavefieldViewForwardElastic(
@@ -171,9 +166,9 @@ class TestDifferentiatorWithRotationElastic:
             self.differentiator.compute(self.model, grad_data, DT)
 
             # Step 7: Verify gradient values
-            grad_rho = np.array(self.kk_grad_rho, copy=False)
-            grad_lambda = np.array(self.kk_grad_lambda, copy=False)
-            grad_mu = np.array(self.kk_grad_mu, copy=False)
+            grad_rho = to_numpy(self.kk_grad_rho)
+            grad_lambda = to_numpy(self.kk_grad_lambda)
+            grad_mu = to_numpy(self.kk_grad_mu)
 
             # grad_lambda and grad_mu should stay zero (uniform fields => no strain)
             assert np.allclose(grad_lambda, 0.0, atol=1e-6), \
@@ -184,9 +179,9 @@ class TestDifferentiatorWithRotationElastic:
             del kk_ux_dt2, kk_uy_dt2, kk_uz_dt2
 
         # Final checks
-        final_grad_rho = np.array(self.kk_grad_rho, copy=False)
-        final_grad_lambda = np.array(self.kk_grad_lambda, copy=False)
-        final_grad_mu = np.array(self.kk_grad_mu, copy=False)
+        final_grad_rho = to_numpy(self.kk_grad_rho)
+        final_grad_lambda = to_numpy(self.kk_grad_lambda)
+        final_grad_mu = to_numpy(self.kk_grad_mu)
 
         assert final_grad_rho.shape == (N_DOF,)
         assert final_grad_lambda.shape == (N_DOF,)
@@ -210,9 +205,9 @@ class TestDifferentiatorWithRotationElastic:
         t = 2  # Use middle time step to have all three time levels
 
         # Step 1: Create spatially varying forward displacement
-        ux_fwd_arr = np.array(self.kk_ux_fwd, copy=False)
-        uy_fwd_arr = np.array(self.kk_uy_fwd, copy=False)
-        uz_fwd_arr = np.array(self.kk_uz_fwd, copy=False)
+        ux_fwd_arr = to_numpy(self.kk_ux_fwd)
+        uy_fwd_arr = to_numpy(self.kk_uy_fwd)
+        uz_fwd_arr = to_numpy(self.kk_uz_fwd)
         ux_fwd_arr[:] = 100.0
         uy_fwd_arr[:] = 100.0
         uz_fwd_arr[:] = 100.0
@@ -230,17 +225,15 @@ class TestDifferentiatorWithRotationElastic:
                     uy_fwd_arr[idx] += perturbation * 0.5
                     uz_fwd_arr[idx] += perturbation * 0.3
 
+        copy_to_device(self.kk_ux_fwd, ux_fwd_arr)
+        copy_to_device(self.kk_uy_fwd, uy_fwd_arr)
+        copy_to_device(self.kk_uz_fwd, uz_fwd_arr)
+
         # Step 2: Set up adjoint wavefield with spatial variation
         for comp_idx in range(3):
-            curr_arr = np.array(
-                self.adj_wavefield.get_current_field(comp_idx), copy=False
-            )
-            prev_arr = np.array(
-                self.adj_wavefield.get_previous_field(comp_idx), copy=False
-            )
-            pp_arr = np.array(
-                self.adj_wavefield.get_prevprev_field(comp_idx), copy=False
-            )
+            curr_arr = to_numpy(self.adj_wavefield.get_current_field(comp_idx))
+            prev_arr = to_numpy(self.adj_wavefield.get_previous_field(comp_idx))
+            pp_arr = to_numpy(self.adj_wavefield.get_prevprev_field(comp_idx))
 
             curr_arr[:] = 50.0 + t * 5.0
             prev_arr[:] = 50.0 + (t - 1) * 5.0
@@ -260,6 +253,10 @@ class TestDifferentiatorWithRotationElastic:
                         curr_arr[idx] += perturbation
                         prev_arr[idx] += perturbation
                         pp_arr[idx] += perturbation
+
+            copy_to_device(self.adj_wavefield.get_current_field(comp_idx), curr_arr)
+            copy_to_device(self.adj_wavefield.get_previous_field(comp_idx), prev_arr)
+            copy_to_device(self.adj_wavefield.get_prevprev_field(comp_idx), pp_arr)
 
         # Step 3: Swap adjoint wavefield (3-way rotation)
         self.adj_wavefield.swap()
@@ -281,12 +278,10 @@ class TestDifferentiatorWithRotationElastic:
         dt2_views = [kk_ux_dt2, kk_uy_dt2, kk_uz_dt2]
 
         for comp_idx in range(3):
-            curr = np.array(adj_curr_views[comp_idx], copy=False)
-            prev = np.array(adj_prev_views[comp_idx], copy=False)
-            prevprev = np.array(adj_pp_views[comp_idx], copy=False)
-            np.array(dt2_views[comp_idx], copy=False)[:] = (
-                (curr - 2.0 * prev + prevprev) / (DT * DT)
-            )
+            curr = to_numpy(adj_curr_views[comp_idx])
+            prev = to_numpy(adj_prev_views[comp_idx])
+            prevprev = to_numpy(adj_pp_views[comp_idx])
+            copy_to_device(dt2_views[comp_idx], (curr - 2.0 * prev + prevprev) / (DT * DT))
 
         # Step 5: Build gradient data structures
         fwd_view = Gradient.WavefieldViewForwardElastic(
@@ -302,9 +297,9 @@ class TestDifferentiatorWithRotationElastic:
         self.differentiator.compute(self.model, grad_data, DT)
 
         # Step 7: Verify gradient values
-        grad_rho = np.array(self.kk_grad_rho, copy=False)
-        grad_lambda = np.array(self.kk_grad_lambda, copy=False)
-        grad_mu = np.array(self.kk_grad_mu, copy=False)
+        grad_rho = to_numpy(self.kk_grad_rho)
+        grad_lambda = to_numpy(self.kk_grad_lambda)
+        grad_mu = to_numpy(self.kk_grad_mu)
 
         # Property 1: grad_rho should be non-zero (mass term contribution)
         assert not np.allclose(grad_rho, 0.0), \

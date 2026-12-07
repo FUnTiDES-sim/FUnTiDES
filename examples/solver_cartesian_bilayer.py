@@ -24,6 +24,7 @@ import argparse
 import kokkos  # must be imported after matplotlib to avoid conflicts
 import pyfuntides.model as Model
 import pyfuntides.solver as Solver
+from pyfuntides.views import copy_to_device, device_array, device_layout, device_space, from_numpy, to_numpy
 
 # Create alias to use float32 and int32 types
 CartesianUnstructBuilder = Model.CartesianUnstructBuilder_f32_i32
@@ -47,11 +48,11 @@ class MemSpace(Enum):
     CPU : str
         Host memory space ("HostSpace").
     GPU : str
-        CUDA Unified Virtual Memory space ("CudaUVMSpace").
+        Device memory of a GPU build ("CudaSpace").
     """
 
     CPU = "HostSpace"
-    GPU = "CudaUVMSpace"
+    GPU = "CudaSpace"
 
 
 class ModelType(Enum):
@@ -294,13 +295,9 @@ def select_kokkos_memspace(memspace_arg):
         enum_value = MemSpace[memspace_arg]
     except KeyError:
         raise ValueError(f"Unknown python memory space: {memspace_arg}")
-    if enum_value == MemSpace.CPU:
-        memspace = kokkos.HostSpace
-        layout = kokkos.LayoutRight
-    else:
-        memspace = kokkos.CudaUVMSpace
-        layout = kokkos.LayoutLeft
-    return memspace, layout
+    # The bindings take views in the memory space and layout of the build (device memory on a GPU
+    # build): the views are allocated there and filled by explicit copies (pyfuntides.views).
+    return device_space(), device_layout()
 
 
 def get_solver_model_type(model_type):
@@ -472,37 +469,33 @@ def create_bilayer_model_data_from_params(order, n_elems, L, vels, z_elem_interf
                             elem_to_nodes[e, local_idx] = node_idx
 
     # Create Kokkos views
-    kk_elem_to_nodes = kokkos.array(elem_to_nodes, dtype=kokkos.int32, space=memspace, layout=layout)
+    # (filled on the host, copied to the memory space of the bindings)
+    kk_elem_to_nodes = from_numpy(np.asarray(elem_to_nodes, dtype=np.int32))
 
     # 1D Kokkos views for coordinates
-    kk_nodes_coords_x = kokkos.array([n_node], dtype=kokkos.float32, space=memspace, layout=layout)
-    kk_nodes_coords_y = kokkos.array([n_node], dtype=kokkos.float32, space=memspace, layout=layout)
-    kk_nodes_coords_z = kokkos.array([n_node], dtype=kokkos.float32, space=memspace, layout=layout)
-    np.array(kk_nodes_coords_x, copy=False)[:] = np.array(nodes_coords_x, dtype=np.float32)
-    np.array(kk_nodes_coords_y, copy=False)[:] = np.array(nodes_coords_y, dtype=np.float32)
-    np.array(kk_nodes_coords_z, copy=False)[:] = np.array(nodes_coords_z, dtype=np.float32)
+    kk_nodes_coords_x = from_numpy(np.array(nodes_coords_x, dtype=np.float32))
+    kk_nodes_coords_y = from_numpy(np.array(nodes_coords_y, dtype=np.float32))
+    kk_nodes_coords_z = from_numpy(np.array(nodes_coords_z, dtype=np.float32))
 
     print(f"Diagnostics for model creation:")
-    print(f" nodes_coords_x: shape={np.array(kk_nodes_coords_x, copy=False).shape}, dtype={np.array(kk_nodes_coords_x, copy=False).dtype}")
-    print(f" nodes_coords_y: shape={np.array(kk_nodes_coords_y, copy=False).shape}, dtype={np.array(kk_nodes_coords_y, copy=False).dtype}")
-    print(f" nodes_coords_z: shape={np.array(kk_nodes_coords_z, copy=False).shape}, dtype={np.array(kk_nodes_coords_z, copy=False).dtype}")
-    print(f"  nodes_coords_x: min={np.array(kk_nodes_coords_x, copy=False).min():.2f}, max={np.array(kk_nodes_coords_x, copy=False).max():.2f}")
-    print(f"  nodes_coords_y: min={np.array(kk_nodes_coords_y, copy=False).min():.2f}, max={np.array(kk_nodes_coords_y, copy=False).max():.2f}")
-    print(f"  nodes_coords_z: min={np.array(kk_nodes_coords_z, copy=False).min():.2f}, max={np.array(kk_nodes_coords_z, copy=False).max():.2f}")
+    print(f" nodes_coords_x: shape={to_numpy(kk_nodes_coords_x).shape}, dtype={to_numpy(kk_nodes_coords_x).dtype}")
+    print(f" nodes_coords_y: shape={to_numpy(kk_nodes_coords_y).shape}, dtype={to_numpy(kk_nodes_coords_y).dtype}")
+    print(f" nodes_coords_z: shape={to_numpy(kk_nodes_coords_z).shape}, dtype={to_numpy(kk_nodes_coords_z).dtype}")
+    print(f"  nodes_coords_x: min={to_numpy(kk_nodes_coords_x).min():.2f}, max={to_numpy(kk_nodes_coords_x).max():.2f}")
+    print(f"  nodes_coords_y: min={to_numpy(kk_nodes_coords_y).min():.2f}, max={to_numpy(kk_nodes_coords_y).max():.2f}")
+    print(f"  nodes_coords_z: min={to_numpy(kk_nodes_coords_z).min():.2f}, max={to_numpy(kk_nodes_coords_z).max():.2f}")
     print(f" elem_to_nodes: shape={elem_to_nodes.shape}, dtype={elem_to_nodes.dtype}")
     print(f"  elem_to_nodes: min={elem_to_nodes.min()}, max={elem_to_nodes.max()}")
 
     # 1D Kokkos views for model properties
-    kk_model_vp_element = kokkos.array([n_elem], dtype=kokkos.float32, space=memspace, layout=layout)
-    kk_model_rho_element = kokkos.array([n_elem], dtype=kokkos.float32, space=memspace, layout=layout)
-    np.array(kk_model_vp_element, copy=False)[:] = np.array(mesh_model_vp, dtype=np.float32)
-    np.array(kk_model_rho_element, copy=False)[:] = np.array(mesh_model_rho, dtype=np.float32)
+    kk_model_vp_element = from_numpy(np.array(mesh_model_vp, dtype=np.float32))
+    kk_model_rho_element = from_numpy(np.array(mesh_model_rho, dtype=np.float32))
     # kk_model_vs_element set to empty for acoustic tests
-    kk_model_vs_element = kokkos.array([1], dtype=kokkos.float32, space=memspace, layout=layout)
+    kk_model_vs_element = device_array([1], kokkos.float32)
 
     # Check for invalid model values
-    vp_element_np = np.array(kk_model_vp_element, copy=False)
-    rho_element_np = np.array(kk_model_rho_element, copy=False)
+    vp_element_np = to_numpy(kk_model_vp_element)
+    rho_element_np = to_numpy(kk_model_rho_element)
     print(f"\nModel diagnostics:")
     print(f" vp_element: shape={vp_element_np.shape}, dtype={vp_element_np.dtype}")
     print(f" rho_element: shape={rho_element_np.shape}, dtype={rho_element_np.dtype}")
@@ -512,14 +505,14 @@ def create_bilayer_model_data_from_params(order, n_elems, L, vels, z_elem_interf
         print("  WARNING: Model has zero or negative values!")
 
     # Create empty Kokkos views for node-based properties (set to None if not used)
-    kk_model_vp_node = kokkos.array([1], dtype=kokkos.float32, space=memspace, layout=layout)
-    kk_model_rho_node = kokkos.array([1], dtype=kokkos.float32, space=memspace, layout=layout)
-    kk_model_vs_node = kokkos.array([1], dtype=kokkos.float32, space=memspace, layout=layout)
+    kk_model_vp_node = device_array([1], kokkos.float32)
+    kk_model_rho_node = device_array([1], kokkos.float32)
+    kk_model_vs_node = device_array([1], kokkos.float32)
 
     # Empty views for optional parameters
-    kk_empty_1d_float = kokkos.array([1], dtype=kokkos.float32, space=memspace, layout=layout)
-    kk_empty_1d_int = kokkos.array([0], dtype=kokkos.int32, space=memspace, layout=layout)
-    kk_empty_3d = kokkos.array([1, 1, 1], dtype=kokkos.float32, space=memspace, layout=layout)
+    kk_empty_1d_float = device_array([1], kokkos.float32)
+    kk_empty_1d_int = device_array([0], kokkos.int32)
+    kk_empty_3d = device_array([1, 1, 1], kokkos.float32)
 
     model_data = ModelUnstructData(
         order,
@@ -787,18 +780,16 @@ def allocate_pressure(n_dof, memspace, layout):
         The numpy array view of the current timestep pressure.
     """
 
-    kk_pnGlobalPrev = kokkos.array(
-        [n_dof], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    pnGlobalPrev = np.array(kk_pnGlobalPrev, copy=False)
+    kk_pnGlobalPrev = device_array([n_dof], kokkos.float32)
+    pnGlobalPrev = to_numpy(kk_pnGlobalPrev)
     pnGlobalPrev[:] = 0.0
-    kk_pnGlobalCurr = kokkos.array(
-        [n_dof], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    pnGlobalCurr = np.array(kk_pnGlobalCurr, copy=False)
+    kk_pnGlobalCurr = device_array([n_dof], kokkos.float32)
+    pnGlobalCurr = to_numpy(kk_pnGlobalCurr)
     pnGlobalCurr[:] = 0.0
 
 
+    copy_to_device(kk_pnGlobalPrev, pnGlobalPrev)
+    copy_to_device(kk_pnGlobalCurr, pnGlobalCurr)
     return kk_pnGlobalPrev, pnGlobalPrev, kk_pnGlobalCurr, pnGlobalCurr
 
 
@@ -829,13 +820,12 @@ def allocate_rhs_term(n_rhs, n_time_steps, dt, f0, memspace, layout):
         The numpy array view of the source term.
     """
 
-    kk_RHSTerm = kokkos.array(
-        [n_rhs, n_time_steps], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    RHSTerm = np.array(kk_RHSTerm, copy=False)
+    kk_RHSTerm = device_array([n_rhs, n_time_steps], kokkos.float32)
+    RHSTerm = to_numpy(kk_RHSTerm)
     for i in range(n_time_steps):
         for j in range(n_rhs):
             RHSTerm[j, i] = source_term(i * dt, f0)
+    copy_to_device(kk_RHSTerm, RHSTerm)
     return kk_RHSTerm, RHSTerm
 
 
@@ -865,13 +855,8 @@ def allocate_rhs_weight(n_rhs, model, memspace, layout, user_weights=None):
     """
 
     nb_points = model.get_number_of_points_per_element()
-    kk_RHSWeights = kokkos.array(
-        [n_rhs, nb_points],
-        dtype=kokkos.float32,
-        space=memspace,
-        layout=layout,
-    )
-    RHSWeights = np.array(kk_RHSWeights, copy=False)
+    kk_RHSWeights = device_array([n_rhs, nb_points], kokkos.float32)
+    RHSWeights = to_numpy(kk_RHSWeights)
 
     if user_weights is not None:
         # Use user-input projection weights
@@ -884,6 +869,7 @@ def allocate_rhs_weight(n_rhs, model, memspace, layout, user_weights=None):
             for j in range(nb_points):
                 RHSWeights[i, j] = 1 / nb_points
 
+    copy_to_device(kk_RHSWeights, RHSWeights)
     return kk_RHSWeights, RHSWeights
 
 
@@ -916,10 +902,8 @@ def allocate_rhs_element(n_rhs, ex, ey, ez, memspace, layout, src_elem_indices=N
         The numpy array view of the element indices.
     """
 
-    kk_RHSElement = kokkos.array(
-        [n_rhs], dtype=kokkos.int32, space=memspace, layout=layout
-    )
-    RHSElement = np.array(kk_RHSElement, copy=False)
+    kk_RHSElement = device_array([n_rhs], kokkos.int32)
+    RHSElement = to_numpy(kk_RHSElement)
 
     if src_elem_indices is not None:
         # Use user-input source element indices
@@ -932,6 +916,7 @@ def allocate_rhs_element(n_rhs, ex, ey, ez, memspace, layout, src_elem_indices=N
         RHSElement[0] = ex // 2 + (ey // 2) * ex + (ez // 2) * ey * ex
         RHSElement[1] = ex // 3 + (ey // 2) * ex + (ez // 2) * ey * ex
     
+    copy_to_device(kk_RHSElement, RHSElement)
     return kk_RHSElement, RHSElement
 
 
@@ -1038,6 +1023,7 @@ def compute_step(
     if time_sample % 100 == 0:
         print(f"Time {time_sample} / {n_time_steps}")
     if time_sample % 100 == 0:
+        pnGlobal = to_numpy(pnGlobal)  # host copy of the pressure view
         plot_snapshot(nx, ny, nz, pnGlobal, im, time_sample)
         print(f"Max pressure at time {time_sample}: {np.max(np.abs(pnGlobal))}",flush=True)
         print(f"Min pressure at time {time_sample}: {np.min(np.abs(pnGlobal))}",flush=True)
@@ -1365,7 +1351,7 @@ def main():
             nx,
             ny,
             nz,
-            pnGlobalPrev,
+            kk_pnGlobalPrev,
             im,
         )
 

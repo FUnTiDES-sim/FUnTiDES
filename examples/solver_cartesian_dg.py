@@ -20,6 +20,7 @@ import numpy as np
 import kokkos
 import pyfuntides.model as Model
 import pyfuntides.solver as Solver
+from pyfuntides.views import copy_to_device, device_array, device_layout, device_space, to_numpy
 
 CartesianStructBuilderFI1 = Model.CartesianStructBuilder_f32_i32_O1
 CartesianStructBuilderFI2 = Model.CartesianStructBuilder_f32_i32_O2
@@ -34,7 +35,7 @@ os.environ.setdefault("KOKKOS_NUM_THREADS", "6")
 
 class MemSpace(Enum):
     CPU = "HostSpace"
-    GPU = "CudaUVMSpace"
+    GPU = "CudaSpace"
 
 
 class ModelType(Enum):
@@ -77,10 +78,10 @@ def parse_args():
 
 
 def select_kokkos_memspace(memspace_arg):
-    enum_value = MemSpace[memspace_arg]
-    if enum_value == MemSpace.CPU:
-        return kokkos.HostSpace, kokkos.LayoutRight
-    return kokkos.CudaUVMSpace, kokkos.LayoutLeft
+    MemSpace[memspace_arg]  # validates the name
+    # The bindings take views in the memory space and layout of the build (device memory on a GPU
+    # build): the views are allocated there and filled by explicit copies (pyfuntides.views).
+    return device_space(), device_layout()
 
 
 def source_term(time_n, f0):
@@ -118,44 +119,38 @@ def create_model(model_type, ex, ey, ez, lx, ly, lz, order, on_nodes):
 
 def allocate_pressure_dg(n_elem, n_dof_per_elem, memspace, layout):
     """Allocate 2D pressure arrays (n_elem, n_dof_per_elem) for DG."""
-    kk_prev = kokkos.array(
-        [n_elem, n_dof_per_elem], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    kk_curr = kokkos.array(
-        [n_elem, n_dof_per_elem], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    np.array(kk_prev, copy=False)[:] = 0.0
-    np.array(kk_curr, copy=False)[:] = 0.0
+    # zero-filled views in the memory space of the bindings
+    kk_prev = device_array([n_elem, n_dof_per_elem], kokkos.float32)
+    kk_curr = device_array([n_elem, n_dof_per_elem], kokkos.float32)
     return kk_prev, kk_curr
 
 
 def allocate_rhs_term(n_rhs, n_time_steps, dt, f0, memspace, layout):
-    kk_term = kokkos.array(
-        [n_rhs, n_time_steps], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    term = np.array(kk_term, copy=False)
+    kk_term = device_array([n_rhs, n_time_steps], kokkos.float32)
+    term = to_numpy(kk_term)
     for i in range(n_time_steps):
         for r in range(n_rhs):
             term[r, i] = source_term(i * dt, f0)
+    copy_to_device(kk_term, term)
     return kk_term
 
 
 def allocate_rhs_weights(n_rhs, n_dof_per_elem, memspace, layout):
-    kk_w = kokkos.array(
-        [n_rhs, n_dof_per_elem], dtype=kokkos.float32, space=memspace, layout=layout
-    )
-    w = np.array(kk_w, copy=False)
+    kk_w = device_array([n_rhs, n_dof_per_elem], kokkos.float32)
+    w = to_numpy(kk_w)
     w[:] = 1.0 / n_dof_per_elem
+    copy_to_device(kk_w, w)
     return kk_w
 
 
 def allocate_rhs_element(n_rhs, ex, ey, ez, memspace, layout):
-    kk_e = kokkos.array([n_rhs], dtype=kokkos.int32, space=memspace, layout=layout)
-    e = np.array(kk_e, copy=False)
+    kk_e = device_array([n_rhs], kokkos.int32)
+    e = to_numpy(kk_e)
     # Place source near center
     e[0] = int(ex / 2) + int(ey / 2) * ex + int(ez / 2) * ey * ex
     for r in range(1, n_rhs):
         e[r] = int(ex / 3) + int(ey / 2) * ex + int(ez / 2) * ey * ex
+    copy_to_device(kk_e, e)
     return kk_e
 
 
@@ -248,8 +243,6 @@ def main():
     data      = Solver.DGsolverDataAcoustic(wavefield, rhs)
     data.print()
 
-    pn_np = np.array(kk_curr, copy=False)
-
     start = time.time()
     iter_times = []
 
@@ -264,7 +257,7 @@ def main():
         if t % 100 == 0:
             print(f"  step {t}/{n_time_steps}")
         if t % 50 == 0:
-            grid = get_snapshot_dg(ex, ez, ey, pn_np)
+            grid = get_snapshot_dg(ex, ez, ey, to_numpy(kk_curr))
             im.set_array(grid)
             plt.draw()
             plt.ioff()
@@ -278,7 +271,6 @@ def main():
     print(f"Max iter time    : {np.max(iter_times):.4f} s")
     print("=========================================")
 
-    del pn_np
     del data
     del wavefield, rhs
     del solver, model
