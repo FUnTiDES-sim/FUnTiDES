@@ -44,11 +44,12 @@ class MemSpace(Enum):
     GPU = "CudaUVMSpace"
 
 def select_kokkos_memspace(memspace_arg):
+    # The solver bindings take LayoutLeft views (the layout of the C++ views).
     if memspace_arg == MemSpace.GPU.name and hasattr(kokkos, 'CudaUVMSpace'):
-        return kokkos.CudaUVMSpace, kokkos.LayoutRight
+        return kokkos.CudaUVMSpace, kokkos.LayoutLeft
     if memspace_arg == MemSpace.GPU.name and rank == 0:
         print("WARNING: CudaUVMSpace requested but not found. Falling back to HostSpace.")
-    return kokkos.HostSpace, kokkos.LayoutRight
+    return kokkos.HostSpace, kokkos.LayoutLeft
 
 def parse_args():
     parser = argparse.ArgumentParser()
@@ -100,7 +101,7 @@ class BoundaryComm:
         1. Rank i sends Right -> Rank i+1 receives Left.
         2. Rank i sends Left -> Rank i-1 receives Right.
         """
-        # field_view is a numpy wrapper around C++ memory
+        field_view = np.asarray(field_view)  # Kokkos view -> numpy array on the same memory
 
         # Phase 1: Exchange with Right Neighbor (Rank i <-> Rank i+1)
         if rank < size - 1:
@@ -126,7 +127,7 @@ def save_snapshot(field_view, local_nx, ny, nz, t, output_dir):
     data_1d = np.array(field_view, copy=False)
 
     try:
-        # Reshape to 3D (assuming C++ LayoutRight / RowMajor mapping)
+        # Reshape to 3D: node index i + j*nx + k*nx*ny (x fastest)
         local_3d = data_1d.reshape((nz, ny, local_nx))
     except ValueError:
         return
@@ -195,8 +196,11 @@ def main():
         comm.Barrier()
 
         # 2. Build Model & Solver
+        # Global domain: boundary nodes are classified against it, so that the faces shared with
+        # the neighbour ranks are interior faces, not damping boundaries.
         builder = CartesianStructBuilderFI2(local_ex, local_lx, args.ey, 1500.0, args.ez, 1500.0,
-                                            False, False, origin_x, 0.0, 0.0)
+                                            False, False, origin_x, 0.0, 0.0,
+                                            global_lx=1500.0, global_ly=1500.0, global_lz=1500.0)
         model = builder.get_model()
 
         solver = Solver.create_solver(Solver.MethodType.SEM, Solver.ImplemType.MAKUTU,
@@ -211,6 +215,9 @@ def main():
         comm_sync = BoundaryComm(local_nx, ny, nz)
         mass_matrix = solver.get_mass_matrix()
         comm_sync.sync_accumulate(mass_matrix)
+        # The absorbing terms of the boundary faces are also assembled per rank: sum them on the
+        # nodes shared by two ranks (edges of the interface on the y and z boundaries).
+        comm_sync.sync_accumulate(solver.get_damping_matrix(0))
 
         # 4. Allocations
         kk_prev = kokkos.array([n_dof], dtype=kokkos.float32, space=mem_space, layout=layout)

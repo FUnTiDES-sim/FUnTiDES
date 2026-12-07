@@ -92,6 +92,7 @@ class GhostExchanger:
         Used for Mass Matrix assembly and Force assembly.
         """
         # 1. Right -> Next Left
+        field_array = np.asarray(field_array)  # Kokkos view -> numpy array on the same memory
         if self.rank < self.size - 1:
             send_buf = field_array[self.face_indices_right].copy()
             recv_buf = np.zeros(self.buf_size, dtype=np.float32)
@@ -216,7 +217,10 @@ def run_simulation(args):
         False, False,
         local_params.origin_x,
         local_params.origin_y,
-        local_params.origin_z
+        local_params.origin_z,
+        # Global domain: boundary nodes are classified against it, so that the faces shared
+        # with the neighbour ranks are interior faces, not damping boundaries.
+        global_lx=global_params.lx, global_ly=global_params.ly, global_lz=global_params.lz,
     )
     mesh = builder.get_model()
 
@@ -241,6 +245,9 @@ def run_simulation(args):
 
     exchanger = GhostExchanger(nx, ny, nz)
     exchanger.sync_accumulate(mass_matrix)
+    # The absorbing terms of the boundary faces are also assembled per rank: sum them on the
+    # nodes shared by two ranks (edges of the interface on the y and z boundaries).
+    exchanger.sync_accumulate(solver.get_damping_matrix(0))
 
     # --- D. Allocations ---
     # Create Kokkos Views with explicit layout to match C++ bindings

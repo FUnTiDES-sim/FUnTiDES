@@ -85,6 +85,7 @@ class GhostExchanger:
                 d_field[self.idx_l] += d_recv_l
             cp.cuda.Stream.null.synchronize()
         else:
+            field_array = np.asarray(field_array)  # Kokkos view -> numpy array on the same memory
             if self.rank < self.size - 1:
                 send_buf = field_array[self.idx_r].copy()
                 recv_buf = np.zeros(self.buf_size, dtype=np.float32)
@@ -178,7 +179,11 @@ def run_simulation(args):
             print(f"ERROR: Partition mismatch {total_ex} != {args.ex}", flush=True)
             comm.Abort(1)
 
-    builder = Builder(local_params.ex, local_params.lx, local_params.ey, local_params.ly, local_params.ez, local_params.lz, False, False, local_params.origin_x, local_params.origin_y, local_params.origin_z)
+    # Global domain: boundary nodes are classified against it, so that the faces shared with the
+    # neighbour ranks are interior faces, not damping boundaries.
+    builder = Builder(local_params.ex, local_params.lx, local_params.ey, local_params.ly, local_params.ez, local_params.lz,
+                      False, False, local_params.origin_x, local_params.origin_y, local_params.origin_z,
+                      global_lx=global_params.lx, global_ly=global_params.ly, global_lz=global_params.lz)
     mesh = builder.get_model()
 
     solver = Solver.create_solver(Solver.MethodType.SEM, Solver.ImplemType.MAKUTU, Solver.MeshType.STRUCT, Solver.ModelLocationType.ONELEMENTS, Solver.PhysicType.ACOUSTIC, 2)
@@ -194,6 +199,9 @@ def run_simulation(args):
 
     exchanger = GhostExchanger(nx, ny, nz)
     exchanger.sync_accumulate(mass_matrix)
+    # The absorbing terms of the boundary faces are also assembled per rank: sum them on the
+    # nodes shared by two ranks (edges of the interface on the y and z boundaries).
+    exchanger.sync_accumulate(solver.get_damping_matrix(0))
 
     kk_prev = kokkos.array([n_nodes_local], dtype=kokkos.float32, space=mem_space, layout=layout)
     kk_curr = kokkos.array([n_nodes_local], dtype=kokkos.float32, space=mem_space, layout=layout)

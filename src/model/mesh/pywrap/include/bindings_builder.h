@@ -60,11 +60,17 @@ void bind_cartesian_struct_builder(py::module_ &m) {
   std::string name = model_class_name<FloatType, ScalarType, Order>("CartesianStructBuilder");
 
   py::class_<T, Base, std::shared_ptr<T>>(m, name.c_str())
+      // global_l* < 0 (default): the global domain is the local one (single rank). With several
+      // MPI ranks, pass the global lengths and origin: the boundary flags are classified against
+      // them, so that the faces shared by two subdomains are not taken as damping boundaries.
       .def(py::init<ScalarType, FloatType, ScalarType, FloatType, ScalarType, FloatType, bool, bool, FloatType,
-                    FloatType, FloatType>(),
+                    FloatType, FloatType, FloatType, FloatType, FloatType, FloatType, FloatType, FloatType>(),
            py::arg("ex"), py::arg("hx"), py::arg("ey"), py::arg("hy"), py::arg("ez"), py::arg("hz"),
            py::arg("is_model_on_nodes"), py::arg("is_elastic"), py::arg("ox") = static_cast<FloatType>(0),
-           py::arg("oy") = static_cast<FloatType>(0), py::arg("oz") = static_cast<FloatType>(0))
+           py::arg("oy") = static_cast<FloatType>(0), py::arg("oz") = static_cast<FloatType>(0),
+           py::arg("global_lx") = static_cast<FloatType>(-1), py::arg("global_ly") = static_cast<FloatType>(-1),
+           py::arg("global_lz") = static_cast<FloatType>(-1), py::arg("global_ox") = static_cast<FloatType>(0),
+           py::arg("global_oy") = static_cast<FloatType>(0), py::arg("global_oz") = static_cast<FloatType>(0))
       // The global domain lengths are passed as -1 and the global origin as 0: single-rank
       // usage only, no argument lets a caller set them.
       .def(py::init([](ScalarType ex, FloatType hx, ScalarType ey, FloatType hy, ScalarType ez, FloatType hz,
