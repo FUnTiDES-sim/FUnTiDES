@@ -515,21 +515,16 @@ void SEMsolverAcoustoElastic<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES>
                                                                  myData.m_rhs.m_rhs_elastic);
 
   resetGlobalVectors(m_mesh_.getNumberOfNodes());
-  FENCE
   // The forces are left non-zero for the separate update and adjoint paths.
   forces_zeroed_ = false;
 
   m_acoustic_solver_.applyRHSTerm(timeSample, dt, acoustic_data);
-  FENCE
   m_elastic_solver_.applyRHSTerm(timeSample, dt, elastic_data);
-  FENCE
 
   m_acoustic_solver_.computeElementContributionsFromList(acoustic_data, acoustic_elem_list_, num_acoustic_elements_);
-  FENCE
   // Swap in the solid properties at interface nodes for the elastic kernel, then restore the fluid ones.
   SetInterfaceNodeProps(true);
   m_elastic_solver_.computeElementContributionsFromList(elastic_data, elastic_elem_list_, num_elastic_elements_);
-  FENCE
   SetInterfaceNodeProps(false);
   FENCE
 }
@@ -566,12 +561,10 @@ void SEMsolverAcoustoElastic<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES>
   }
   SaveInterfaceUnm1(myData);
   m_elastic_solver_.updateFieldsFromListForward(dt, elastic_data, elastic_node_list_, num_elastic_nodes_);
-  FENCE
 
   SEMsolverData<utils::enums::physicType::kAcoustic> acoustic_data(myData.m_wavefield.m_acoustic,
                                                                    myData.m_rhs.m_rhs_acoustic);
   m_acoustic_solver_.updateFieldsFromListForward(dt, acoustic_data, acoustic_node_list_, num_acoustic_nodes_);
-  FENCE
 
   ApplyInterfaceCoupling(dt, myData, /*backward=*/false);
 }
@@ -619,12 +612,10 @@ void SEMsolverAcoustoElastic<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES>
   // displacement stays identically zero, which zeroes the coupled gradient.
   SaveInterfaceUnm1(myData);
   m_elastic_solver_.updateFieldsFromListBackward(dt, elastic_data, elastic_node_list_, num_elastic_nodes_);
-  FENCE
 
   SEMsolverData<utils::enums::physicType::kAcoustic> acoustic_data(myData.m_wavefield.m_acoustic,
                                                                    myData.m_rhs.m_rhs_acoustic);
   m_acoustic_solver_.updateFieldsFromListBackward(dt, acoustic_data, acoustic_node_list_, num_acoustic_nodes_);
-  FENCE
 
   ApplyInterfaceCoupling(dt, myData, /*backward=*/true);
 }
