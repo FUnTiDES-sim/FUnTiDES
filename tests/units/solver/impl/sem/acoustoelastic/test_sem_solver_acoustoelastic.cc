@@ -984,6 +984,75 @@ TYPED_TEST(AEsolverOnNodesTest, SolidOnInterfaceNodesSetsTheInterfaceElasticMass
     }
 }
 
+namespace {
+
+/// vp, vs and rho of every node as the device kernels read them.
+template <typename MeshT>
+std::array<std::vector<float>, 3> deviceNodeProps(const MeshT& mesh) {
+  int const n = mesh.getNumberOfNodes();
+  auto vp = allocateVector<vectorReal>(n, "propsVp");
+  auto vs = allocateVector<vectorReal>(n, "propsVs");
+  auto rho = allocateVector<vectorReal>(n, "propsRho");
+  auto m = mesh;
+  Kokkos::parallel_for(
+      "readNodeProps", n, KOKKOS_LAMBDA(const int i) {
+        vp(i) = m.getModelVpOnNodes(i);
+        vs(i) = m.getModelVsOnNodes(i);
+        rho(i) = m.getModelRhoOnNodes(i);
+      });
+  Kokkos::fence();
+  std::array<std::vector<float>, 3> out;
+  for (auto [k, v] : {std::pair{0, vp}, std::pair{1, vs}, std::pair{2, rho}}) {
+    auto h = toHost(v);
+    out[k].assign(h.data(), h.data() + n);
+  }
+  return out;
+}
+
+}  // namespace
+
+// A gradient kernel that reads the model (TTI) must see the solid side of the interface nodes, as the
+// elastic kernel does; between time steps the model holds the fluid side there (vs = 0).
+TYPED_TEST(AEsolverOnNodesTest, InterfaceNodeSideSwapsTheSolidAndFluidProperties) {
+  using MeshT = typename TestFixture::Mesh;
+  using SolverT = typename TestFixture::Solver;
+  constexpr int kOrder = TestFixture::kOrder;
+  constexpr int kN = kOrder + 1;
+
+  MeshT mesh = makeBilayerMeshOnNodes<kOrder>();
+  int const n = mesh.getNumberOfNodes();
+  auto vp = allocateVector<vectorReal>(n, "sideVp");
+  auto vs = allocateVector<vectorReal>(n, "sideVs");
+  auto rho = allocateVector<vectorReal>(n, "sideRho");
+  Kokkos::deep_copy(vp, 3100.0f);
+  Kokkos::deep_copy(vs, 1600.0f);
+  Kokkos::deep_copy(rho, 2500.0f);
+  SolverT solver;
+  solver.setSolidOnInterfaceNodes(vp, vs, rho);
+  solver.computeFEInit(mesh, {0.0f, 0.0f, 0.0f}, false, 0.0f);
+
+  int const iface = kN * kN * kOrder;  // first node of the shared plane
+  int const solid = 0;                 // a node of the solid element only
+  solver.setInterfaceNodeSide(true);
+  auto on_solid = deviceNodeProps(mesh);
+  solver.setInterfaceNodeSide(false);
+  auto on_fluid = deviceNodeProps(mesh);
+
+  for (int i = iface; i < iface + kN * kN; ++i) {
+    EXPECT_FLOAT_EQ(on_solid[0][i], 3100.0f) << "node " << i;
+    EXPECT_FLOAT_EQ(on_solid[1][i], 1600.0f) << "node " << i;
+    EXPECT_FLOAT_EQ(on_solid[2][i], 2500.0f) << "node " << i;
+    EXPECT_FLOAT_EQ(on_fluid[0][i], 1500.0f) << "node " << i;
+    EXPECT_FLOAT_EQ(on_fluid[1][i], 0.0f) << "node " << i;
+    EXPECT_FLOAT_EQ(on_fluid[2][i], 1000.0f) << "node " << i;
+  }
+  for (auto const& props : {on_solid, on_fluid}) {
+    EXPECT_FLOAT_EQ(props[0][solid], 3000.0f);
+    EXPECT_FLOAT_EQ(props[1][solid], 1500.0f);
+    EXPECT_FLOAT_EQ(props[2][solid], 2000.0f);
+  }
+}
+
 }  // namespace test
 }  // namespace solver
 
