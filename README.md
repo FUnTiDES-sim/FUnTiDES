@@ -20,6 +20,7 @@ The following options can be used to configure your build:
 | `COMPILE_SEM`              | Enable compilation of the SEM proxy (default: ON)                                  |
 | `ENABLE_PYWRAP`            | Enable Python bindings via pybind11 (experimental)                                 |
 | `ENABLE_COVERAGE`          | Enable Code coverage. Does not work with device enable                             |
+| `FUNTIDES_ENABLE_TESTS`    | Build unit tests and benchmarks (default: OFF). Needs Google Benchmark from the TPL |
 | `CMAKE_INSTALL_PREFIX`     | Where to install FUnTiDES (default: `<build>/install`)                             |
 | `MAX_SOLVER_ORDER`         | Max polynomial order generated for solvers (reduces compile time & binary size)    |
 | `MAX_DIFFERENTIATOR_ORDER` | Max polynomial order generated for differentiators (reduces compile time)          |
@@ -77,6 +78,9 @@ target_link_libraries(my_app PRIVATE funtides::funtides)
 
 ### Step 3: Run Tests & Benchmarks
 
+Tests and benchmarks are built only with `-DFUNTIDES_ENABLE_TESTS=ON` (the TPL must
+then be installed without `--skip-tests`).
+
 Unit tests only:
 
 ```sh
@@ -95,8 +99,10 @@ Or just all tests:
 ctest
 ```
 
-The validation against analytical solutions (`make validate`) runs the `funtides-sem`
-driver and lives with it in the FUnTiDES-App repository.
+The validation of the Python bindings against analytical solutions lives in
+`tests/validation` (see [Validation against analytical solutions](#validation-against-analytical-solutions)).
+The validation of the `funtides-sem` driver (`make validate`) lives with it in the
+FUnTiDES-App repository.
 
 ### Step 4: Run Examples
 
@@ -159,6 +165,26 @@ unless `--run-slow` is given:
 pytest -vv -s tests/integration/test_self_adjoint.py --run-slow --kokkos-num-threads=12
 ```
 
+#### Validation against analytical solutions
+
+`tests/validation` compares full simulations with closed-form solutions, one case per
+method, physics, order and mesh. The cases are marked `slow`:
+
+```bash
+# Every case
+pytest -vv tests/validation --run-slow --kokkos-num-threads=12
+# A subset, selected by case name
+pytest -vv tests/validation --run-slow -k "acoustic and order2"
+```
+
+The same cases can be run without pytest, filtered by method, physics, mesh or order:
+
+```bash
+python3 tests/validation/run_validation.py --list
+python3 tests/validation/run_validation.py --method sem dgsem
+python3 tests/validation/run_validation.py --physics acoustic --mesh cartesian --order 2
+```
+
 To run python benchmarks (default is using 6 threads):
 
 ```bash
@@ -183,7 +209,7 @@ python ./scripts/adios/inspect_bp5_detailed.py <bp_folder>
 
 ## Code Coverage
 
-**FUnTiDES** supports code coverage analysis. To enable this feature, set the CMake option `ENABLE_COVERAGE` to `ON`.
+**FUnTiDES** supports code coverage analysis. To enable this feature, set the CMake option `ENABLE_COVERAGE` to `ON` (together with `FUNTIDES_ENABLE_TESTS=ON`).
 
 > **Note:** The application will run significantly slower when this option is enabled. Currently, this feature is fully supported on **CPU** but has not been tested on device-specific code (GPU). Ensure that your **Kokkos** installation was not compiled with CUDA or ROCm/AMD support enabled.
 
