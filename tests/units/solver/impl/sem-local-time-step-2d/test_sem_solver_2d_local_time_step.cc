@@ -84,6 +84,51 @@ void advance(S& solver, State& state, float dt, int count) {
   }
 }
 
+// Wavefields at rest driven by one source in element `element`, uniform weights, given samples.
+struct SourcedState {
+  vectorReal prev, cur;
+  arrayReal term, weights;
+  vectorInt element;
+  SEMsolverDataAcoustic data;
+  SourcedState(int n, int source_element, int points, const std::vector<float>& samples)
+      : prev("LTS source previous", n),
+        cur("LTS source current", n),
+        term("LTS source term", 1, samples.size()),
+        weights("LTS source weights", 1, points),
+        element("LTS source element", 1),
+        data(WavefieldAcoustic(prev, cur), RhsAcoustic(term, element, weights)) {
+    auto ht = Kokkos::create_mirror_view(term);
+    auto hw = Kokkos::create_mirror_view(weights);
+    auto he = Kokkos::create_mirror_view(element);
+    for (size_t k = 0; k < samples.size(); ++k) ht(0, k) = samples[k];
+    for (int l = 0; l < points; ++l) hw(0, l) = 1.f / points;
+    he(0) = source_element;
+    Kokkos::deep_copy(term, ht);
+    Kokkos::deep_copy(weights, hw);
+    Kokkos::deep_copy(element, he);
+  }
+};
+
+// Ricker wavelet of peak frequency f, delayed by t0, sampled at n steps of dt.
+std::vector<float> ricker(float f, float t0, float dt, int n) {
+  std::vector<float> s(n);
+  double const pi = std::acos(-1.0);
+  for (int k = 0; k < n; ++k) {
+    double const a = std::pow(pi * f * (k * dt - t0), 2);
+    s[k] = static_cast<float>((1 - 2 * a) * std::exp(-a));
+  }
+  return s;
+}
+
+double massError(const std::vector<float>& actual, const std::vector<float>& expected, const std::vector<float>& mass) {
+  double err = 0, norm = 0;
+  for (size_t i = 0; i < actual.size(); ++i) {
+    err += mass[i] * std::pow(static_cast<double>(actual[i]) - expected[i], 2);
+    norm += static_cast<double>(mass[i]) * expected[i] * expected[i];
+  }
+  return std::sqrt(err / norm);
+}
+
 template <int O, bool N>
 struct Config {
   static constexpr int order = O;
@@ -327,6 +372,33 @@ TYPED_TEST(SEM2DLTSTest, NoFineRegionMatchesGlobalVerlet) {
   for (size_t i = 0; i < actual.size(); ++i) EXPECT_NEAR(actual[i], expected[i], 3e-5);
 }
 
+TYPED_TEST(SEM2DLTSTest, SourcedNoFineRegionMatchesGlobalVerlet) {
+  model::ModelUnstruct<float, int> mesh(grid(TestFixture::order, TypeParam::nodal, kMixedEdges));
+  typename TestFixture::LTS lts;
+  typename TestFixture::Global global;
+  lts.computeFEInit(mesh, {0, 0, 0}, false, 0);
+  global.computeFEInit(mesh, {0, 0, 0}, false, 0);
+  float const dt = macroStep(TestFixture::order) / 2;
+  lts.configureLocalTimeStep(dt);
+  ASSERT_TRUE(lts.getLocalTimeStepPlan().fine_elements.empty());
+  int const points = (TestFixture::order + 1) * (TestFixture::order + 1), steps = 60;
+  // LTS samples at the fine step dt/2 (sample 2n at t_n), global samples at dt
+  SourcedState a(mesh.getNumberOfNodes(), 14, points, ricker(0.5f, 2.5f, dt / 2, 2 * steps)),
+      b(mesh.getNumberOfNodes(), 14, points, ricker(0.5f, 2.5f, dt, steps));
+  for (int n = 0; n < steps; ++n) {
+    lts.computeOneStep(dt, n, a.data);
+    a.data.swapWavefields();
+    global.computeOneStep(dt, n, b.data);
+    b.data.swapWavefields();
+  }
+  auto actual = host(a.data.getCurrentField(0)), expected = host(b.data.getCurrentField(0));
+  double scale = 0;
+  for (float v : expected) scale = std::max(scale, static_cast<double>(std::abs(v)));
+  ASSERT_GT(scale, 0);
+  for (size_t i = 0; i < actual.size(); ++i) EXPECT_NEAR(actual[i], expected[i], 1e-5 * scale);
+  EXPECT_THROW(lts.computeOneStep(dt, steps, a.data), std::out_of_range);
+}
+
 TYPED_TEST(SEM2DLTSTest, MatchesIndependentTwoStageChebyshevRecurrence) {
   model::ModelUnstruct<float, int> mesh(grid(TestFixture::order, TypeParam::nodal, kMixedEdges));
   typename TestFixture::LTS lts;
@@ -419,7 +491,18 @@ TEST(SEM2DLTS, RejectsUnsupportedRunsAndInvalidState) {
   SEMsolverDataAcoustic sourced(
       WavefieldAcoustic(state.prev, state.cur),
       RhsAcoustic(arrayReal("source", 1, 1), vectorInt("element", 1), arrayReal("weights", 1, 4)));
-  EXPECT_THROW(lts.computeOneStep(0.24f, 0, sourced), std::invalid_argument);
+  EXPECT_THROW(lts.computeOneStep(0.24f, 0, sourced), std::out_of_range);  // needs samples 0 and 1
+  SEMsolverDataAcoustic sourced2(
+      WavefieldAcoustic(state.prev, state.cur),
+      RhsAcoustic(arrayReal("source", 1, 2), vectorInt("element", 1), arrayReal("weights", 1, 4)));
+  lts.computeOneStep(0.24f, 0, sourced2);  // sources are supported
+  EXPECT_THROW(lts.computeOneStep(0.24f, 1, sourced2), std::out_of_range);
+  SEMsolverDataAcoustic bad_weights(
+      WavefieldAcoustic(state.prev, state.cur),
+      RhsAcoustic(arrayReal("source", 1, 1), vectorInt("element", 1), arrayReal("weights", 1, 3)));
+  EXPECT_THROW(lts.computeOneStep(0.24f, 0, bad_weights), std::invalid_argument);
+  Kokkos::deep_copy(state.prev, 0.f);
+  Kokkos::deep_copy(state.cur, 0.f);
   SEMsolverDataAcoustic adjoint(WavefieldAcoustic(vectorReal("third", mesh.getNumberOfNodes()), state.prev, state.cur),
                                 RhsAcoustic(arrayReal("none", 0, 0), vectorInt("none", 0), arrayReal("none", 0, 0)));
   EXPECT_THROW(lts.computeOneStep(0.24f, 0, adjoint), std::invalid_argument);
@@ -568,6 +651,80 @@ TEST(SEM2DLTS, PulseCrossesInterfacesWithSecondOrderTemporalConvergence) {
   EXPECT_LT(errors[0], 0.03);
   EXPECT_GT(errors[0] / errors[1], 3.0);
   // Second order down to the float32 floor of the time integration
+  if (errors[2] > 1.5 * floor_error) EXPECT_GT(errors[1] / errors[2], 3.0);
+}
+
+// All elements fine and nu = 0: the sourced LTS equals Verlet at dt/2 with the same samples
+// (Diaz-Grote treatment of the fine part of the source).
+TEST(SEM2DLTS, SourcedAllFineEqualsGlobalVerletAtHalfStep) {
+  std::vector<float> edges{-4, -3, -2, -1, 0, 1, 2, 3, 4};
+  model::ModelUnstruct<float, int> mesh(grid(2, false, edges, 3));
+  int const nn = mesh.getNumberOfNodes(), steps = 40;
+  SEMsolver2DLocalTimeStep<2, false> lts;
+  lts.computeFEInit(mesh, {0, 0, 0}, false, 0);
+  auto probe = buildSEM2DLocalTimeStepPlan(mesh, 1.f, 1e-9f);
+  float const dt = 0.2f, ratio = probe.element_steps[0].estimate;
+  lts.configureLocalTimeStep(dt, 0.75f * dt / ratio, 0.f);
+  ASSERT_EQ(lts.getLocalTimeStepPlan().fine_elements.size(), static_cast<size_t>(mesh.getNumberOfElements()));
+  SEMsolver2D<2, false> global;
+  global.computeFEInit(mesh, {0, 0, 0}, false, 0);
+  auto samples = ricker(0.4f, 3.f, dt / 2, 2 * steps);
+  SourcedState a(nn, 10, 9, samples), b(nn, 10, 9, samples);
+  for (int n = 0; n < steps; ++n) {
+    lts.computeOneStep(dt, n, a.data);
+    a.data.swapWavefields();
+    for (int k = 0; k < 2; ++k) {
+      global.computeOneStep(dt / 2, 2 * n + k, b.data);
+      b.data.swapWavefields();
+    }
+  }
+  auto mass = host(global.getMassMatrixAcoustic());
+  double const error = massError(host(a.data.getCurrentField(0)), host(b.data.getCurrentField(0)), mass);
+  std::cout << "[LTS source] all fine vs global Verlet at dt/2: " << error << "\n";
+  EXPECT_LT(error, 2e-5);
+}
+
+// A Ricker source inside the fine region: second-order temporal convergence towards a global
+// Verlet reference at coarse_dt / 16 on the same mesh.
+TEST(SEM2DLTS, SourceInFineRegionConvergesAtSecondOrder) {
+  std::vector<float> edges{-8, -7, -6, -5, -4, -3, -2, -1, 0, 0.5f, 1, 1.5f, 2, 3, 4, 5, 6, 7, 8};
+  model::ModelUnstruct<float, int> mesh(grid(2, false, edges, 1));
+  int const nn = mesh.getNumberOfNodes(), coarse_steps = 50, element = 9;  // x in [0.5, 1]: fine
+  float const coarse_dt = 0.12f, f = 0.4f, t0 = 3.f;  // Ricker ~1e-6 at t = 0
+  auto run_global = [&](float dt, int steps) {
+    SEMsolver2D<2, false> global;
+    global.computeFEInit(mesh, {0, 0, 0}, false, 0);
+    SourcedState s(nn, element, 9, ricker(f, t0, dt, steps));
+    for (int n = 0; n < steps; ++n) {
+      global.computeOneStep(dt, n, s.data);
+      s.data.swapWavefields();
+    }
+    return host(s.data.getCurrentField(0));
+  };
+  auto expected = run_global(coarse_dt / 16, coarse_steps * 16);
+  SEMsolver2D<2, false> probe;
+  probe.computeFEInit(mesh, {0, 0, 0}, false, 0);
+  auto mass = host(probe.getMassMatrixAcoustic());
+  std::vector<double> errors;
+  for (int refinement : {1, 2, 4}) {
+    SEMsolver2DLocalTimeStep<2, false> lts;
+    lts.computeFEInit(mesh, {0, 0, 0}, false, 0);
+    float const dt = coarse_dt / refinement;
+    lts.configureLocalTimeStep(dt, 0.3f / refinement);
+    ASSERT_EQ(lts.getLocalTimeStepPlan().fine_elements.size(), 4u);
+    SourcedState s(nn, element, 9, ricker(f, t0, dt / 2, 2 * coarse_steps * refinement));
+    for (int n = 0; n < coarse_steps * refinement; ++n) {
+      lts.computeOneStep(dt, n, s.data);
+      s.data.swapWavefields();
+    }
+    errors.push_back(massError(host(s.data.getCurrentField(0)), expected, mass));
+  }
+  double const floor_error = massError(run_global(coarse_dt / 8, coarse_steps * 8), expected, mass);
+  double const global_error = massError(run_global(coarse_dt / 2, coarse_steps * 2), expected, mass);
+  std::cout << "[LTS source] relative errors: " << errors[0] << ", " << errors[1] << ", " << errors[2]
+            << " (global Verlet at coarse_dt/2: " << global_error << ", at coarse_dt/8: " << floor_error << ")\n";
+  EXPECT_LT(errors[0], 0.05);
+  EXPECT_GT(errors[0] / errors[1], 3.0);
   if (errors[2] > 1.5 * floor_error) EXPECT_GT(errors[1] / errors[2], 3.0);
 }
 

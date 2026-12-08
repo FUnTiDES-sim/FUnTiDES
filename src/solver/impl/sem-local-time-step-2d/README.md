@@ -72,7 +72,7 @@ doivent être synchronisées vers le device avant cet appel.
 
 [`SEMsolver2DLocalTimeStep<ORDER, IS_MODEL_ON_NODES>`](include/sem_solver_2d_local_time_step.h)
 implémente maintenant un premier intégrateur LF-LTS stabilisé, d’ordre 2 en
-temps, pour un problème **sans source temporelle forcée**. Les conditions
+temps, avec ou sans sources (voir [Sources](#sources)). Les conditions
 absorbantes du premier ordre sont prises en charge par un amortissement
 diagonal centré en temps. Il réutilise la masse
 et la mise à jour de Verlet du SEM 2D, avec un opérateur de force modifié.
@@ -147,6 +147,28 @@ diagonale de dissipation `D`, elle décroît de
 `v_center = (u_next - u_prev) / (2*dt)`. Sa positivité dépend de la condition de
 stabilité réelle. Les nœuds à pression nulle sont projetés à zéro dans les opérateurs
 et les champs. Les tailles et les recouvrements mémoire des champs sont vérifiés.
+
+### Sources
+
+Les sources de `RhsAcoustic` (éléments, poids, fonctions temporelles) sont prises
+en charge selon le LF-LTS de Diaz et Grote (2009), spécialisé au rapport 2 :
+la partie grossière de la source est figée au temps du grand pas `t_n`, la partie
+fine est moyennée sur les deux sous-pas. Avec `F_n = F(t_n)`,
+`F̄ = (F(t_n + ΔT/2) + F(t_n − ΔT/2)) / 2` et `R = K u − F_n`, la force du grand pas est
+
+```text
+R − P (F̄ − F_n) / 2 − a ΔT² K P M⁻¹ R
+```
+
+**Les fonctions temporelles sont échantillonnées au petit pas `ΔT/2`** :
+l’échantillon `2n` est le temps `t_n = n ΔT` du grand pas `n`, et il faut
+`2 n_pas` échantillons au moins (le grand pas `n` lit `2n − 1`, `2n`, `2n + 1`).
+La source est supposée nulle avant `t = 0` (départ du repos, champs nuls : il
+n’est alors pas nécessaire d’appeler `initializePreviousField`). Sans nœud fin, le
+schéma est le Verlet de `sem2d` au pas `ΔT` avec les échantillons pairs ; quand
+tous les nœuds sont fins et `nu = 0`, il est égal au Verlet au pas `ΔT/2` avec
+tous les échantillons. Les récepteurs s’échantillonnent aux grands pas. L’énergie
+discrète (`discreteEnergy`) n’inclut pas le travail des sources.
 
 `applyStiffness(field, result)` applique l’opérateur spatial à un champ quelconque.
 `applyFineSupportStiffness(field, result)` sélectionne le voisinage local et
@@ -304,10 +326,17 @@ le surcoût de la boucle (14 % sans zone fine) explique l’essentiel de l’éc
    éléments sans `cfl` arbitraire ; vérification globale optionnelle de
    `M⁻¹ B` par itération de puissance. Critère : partition sûre sur les maillages
    distordus, sans calibration spectrale séparée comme pour l’inclusion.
-4. **Sources et récepteurs** : terme source dans le schéma, évalué aux temps
-   intermédiaires dans la zone fine ; échantillonnage des récepteurs aux temps
-   physiques, avec interpolation dans la zone fine. Critère : un tir Ricker
-   identique à `sem2d` à la tolérance de l’étude de convergence.
+4. **Sources et récepteurs** — *sources faites le 8 décembre 2026* (section
+   [Sources](#sources)) : source grossière figée à `t_n`, source fine moyennée
+   sur les sous-pas (Diaz et Grote). Tests : égalité au Verlet de `sem2d` sans
+   zone fine (ordres 1 et 2, propriétés par élément et nodales) ; égalité au
+   Verlet au pas `ΔT/2` quand tout est fin (écart 1,5e-6) ; convergence d’ordre 2
+   avec une source Ricker dans la zone fine (erreurs 1,82e-2, 4,43e-3, 1,03e-3
+   pour `ΔT`, `ΔT/2`, `ΔT/4`). Tir Ricker 8 Hz sur un maillage seismesh 2-D réel
+   (9 968 éléments d’ordre 4, GPU) : stable au-delà de la limite globale, erreur
+   des traces 4,6 % contre 1,1 % pour le global à `ΔT/2`, rapport 4 attendu à
+   l’ordre 2. Les récepteurs sont lus aux grands pas ; une lecture aux sous-pas
+   n’est pas faite.
 5. **Intégration** : fabrique des solveurs, interfaces Python, lecteur gmsh,
    éponge ; option de pas local dans les tirs de makutu ; cas applicatif avec
    couche lente mince ou topographie maillée finement. Les interfaces Python
@@ -323,6 +352,6 @@ le surcoût de la boucle (14 % sans zone fine) explique l’essentiel de l’éc
 7. **Plus tard** : adjoint pour la FWI (le schéma est auto-adjoint : `B`
    symétrique), MPI compatible avec la partition, 3-D.
 
-Les sources temporelles forcées, l’éponge, les champs adjoints et les données
-distribuées provoquent actuellement une erreur explicite. Le solveur SEM 2D
+L’éponge, les champs adjoints et les données distribuées provoquent
+actuellement une erreur explicite. Le solveur SEM 2D
 existant et sa boucle temporelle sont conservés.
