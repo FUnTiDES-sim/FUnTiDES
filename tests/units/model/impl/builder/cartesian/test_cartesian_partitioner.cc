@@ -52,10 +52,10 @@ class MockMesh : public model::ModelApi<FloatType, ScalarType> {
   PROXY_HOST_DEVICE FloatType getModelEpsilonOnElement(ScalarType) const override { return 0; }
   PROXY_HOST_DEVICE FloatType getModelGammaOnNodes(ScalarType) const override { return 0; }
   PROXY_HOST_DEVICE FloatType getModelGammaOnElement(ScalarType) const override { return 0; }
-  PROXY_HOST_DEVICE ScalarType getModelThetaOnNodes(ScalarType) const override { return 0; }
-  PROXY_HOST_DEVICE ScalarType getModelThetaOnElement(ScalarType) const override { return 0; }
-  PROXY_HOST_DEVICE ScalarType getModelPhiOnNodes(ScalarType) const override { return 0; }
-  PROXY_HOST_DEVICE ScalarType getModelPhiOnElement(ScalarType) const override { return 0; }
+  PROXY_HOST_DEVICE FloatType getModelThetaOnNodes(ScalarType) const override { return 0; }
+  PROXY_HOST_DEVICE FloatType getModelThetaOnElement(ScalarType) const override { return 0; }
+  PROXY_HOST_DEVICE FloatType getModelPhiOnNodes(ScalarType) const override { return 0; }
+  PROXY_HOST_DEVICE FloatType getModelPhiOnElement(ScalarType) const override { return 0; }
   PROXY_HOST_DEVICE void getCTensorOnElement(ScalarType, FloatType[6][6]) const override {}
   virtual void initElasticityTensors(model::AnisotropyType a) override {}
   PROXY_HOST_DEVICE ScalarType getNumberOfElements() const override { return 0; }

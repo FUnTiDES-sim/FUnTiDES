@@ -247,36 +247,34 @@ class ModelApi {
   /**
    * @brief Get the tilt angle theta of the TTI symmetry axis at a node.
    *
-   * The ScalarType return type truncates the angle to an integer, see docs/design-red-flags.md.
-   * @todo VERIFY: theta is measured from which axis (z?), and in degrees or radians?
+   * The symmetry axis is (sin(theta)cos(phi), sin(theta)sin(phi), cos(theta)): theta is measured from z.
    * @param[in] n Global node index.
-   * @return Theta, truncated to an integer.
+   * @return Theta, in degrees.
    */
-  PROXY_HOST_DEVICE virtual ScalarType getModelThetaOnNodes(ScalarType n) const = 0;
+  PROXY_HOST_DEVICE virtual FloatType getModelThetaOnNodes(ScalarType n) const = 0;
 
   /**
    * @brief Get the tilt angle theta of the TTI symmetry axis of an element.
    * @param[in] e Element index.
-   * @return Theta, truncated to an integer, same convention as getModelThetaOnNodes().
+   * @return Theta, in degrees, same convention as getModelThetaOnNodes().
    */
-  PROXY_HOST_DEVICE virtual ScalarType getModelThetaOnElement(ScalarType e) const = 0;
+  PROXY_HOST_DEVICE virtual FloatType getModelThetaOnElement(ScalarType e) const = 0;
 
   /**
    * @brief Get the azimuth angle phi of the TTI symmetry axis at a node.
    *
-   * The ScalarType return type truncates the angle to an integer, see docs/design-red-flags.md.
-   * @todo VERIFY: phi is measured from which axis (x?), in which plane, in degrees or radians?
+   * Phi is measured from x in the xy plane, see getModelThetaOnNodes().
    * @param[in] n Global node index.
-   * @return Phi, truncated to an integer.
+   * @return Phi, in degrees.
    */
-  PROXY_HOST_DEVICE virtual ScalarType getModelPhiOnNodes(ScalarType n) const = 0;
+  PROXY_HOST_DEVICE virtual FloatType getModelPhiOnNodes(ScalarType n) const = 0;
 
   /**
    * @brief Get the azimuth angle phi of the TTI symmetry axis of an element.
    * @param[in] e Element index.
-   * @return Phi, truncated to an integer, same convention as getModelPhiOnNodes().
+   * @return Phi, in degrees, same convention as getModelPhiOnNodes().
    */
-  PROXY_HOST_DEVICE virtual ScalarType getModelPhiOnElement(ScalarType e) const = 0;
+  PROXY_HOST_DEVICE virtual FloatType getModelPhiOnElement(ScalarType e) const = 0;
 
   /**
    * @brief Get the precomputed elasticity tensor of an element.

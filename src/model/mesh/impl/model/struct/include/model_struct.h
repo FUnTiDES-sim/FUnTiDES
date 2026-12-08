@@ -308,10 +308,10 @@ class ModelStruct final : public ModelApi<FloatType, ScalarType> {
   PROXY_HOST_DEVICE FloatType getModelEpsilonOnElement(ScalarType e) const final { return 0.0f; }
   PROXY_HOST_DEVICE FloatType getModelGammaOnNodes(ScalarType n) const final { return 0.0f; }
   PROXY_HOST_DEVICE FloatType getModelGammaOnElement(ScalarType e) const final { return 0.0f; }
-  PROXY_HOST_DEVICE ScalarType getModelThetaOnNodes(ScalarType n) const final { return 0; }
-  PROXY_HOST_DEVICE ScalarType getModelThetaOnElement(ScalarType e) const final { return 0; }
-  PROXY_HOST_DEVICE ScalarType getModelPhiOnNodes(ScalarType n) const final { return 0; }
-  PROXY_HOST_DEVICE ScalarType getModelPhiOnElement(ScalarType e) const final { return 0; }
+  PROXY_HOST_DEVICE FloatType getModelThetaOnNodes(ScalarType n) const final { return 0; }
+  PROXY_HOST_DEVICE FloatType getModelThetaOnElement(ScalarType e) const final { return 0; }
+  PROXY_HOST_DEVICE FloatType getModelPhiOnNodes(ScalarType n) const final { return 0; }
+  PROXY_HOST_DEVICE FloatType getModelPhiOnElement(ScalarType e) const final { return 0; }
 
   /**
    * @brief Allocates and fills the per-element 6x6 stiffness tensors.
