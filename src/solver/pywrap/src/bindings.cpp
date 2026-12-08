@@ -10,6 +10,9 @@
 #include "bindings_sem_solver.h"
 #include "bindings_wavefield.h"
 #endif
+#if defined(COMPILE_SEM) && defined(COMPILE_SEM_2D)
+#include "bindings_sem2d_lts.h"
+#endif
 #ifdef COMPILE_DG
 #include "bindings_dg_solver.h"
 #include "bindings_dg_wavefield.h"
@@ -61,6 +64,11 @@ PYBIND11_MODULE(solver, m) {
   solver::bind_elastic_solver_data(m);
   solver::bind_acoustoelastic_solver_data(m);
   solver::bind_field_sampler(m);
+#endif
+
+#if defined(COMPILE_SEM) && defined(COMPILE_SEM_2D)
+  // 2-D acoustic SEM with two-level local time stepping (experimental)
+  solver::bind_sem2d_local_time_step(m);
 #endif
 
 #ifdef COMPILE_DG

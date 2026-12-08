@@ -177,8 +177,48 @@ résultat et utilise, pour le dernier, des tableaux de travail internes.
 
 Le solveur est instancié une seule fois par couple ordre/emplacement du modèle,
 dans des fichiers générés par CMake, pour éviter la duplication des lambdas CUDA.
-Il est utilisable directement en C++, mais n’est pas encore exposé dans la fabrique
-des solveurs ni dans les interfaces Python.
+Il est utilisable directement en C++ et depuis Python ; il n’est pas dans la
+fabrique générale `create_solver`.
+
+### Utilisation Python
+
+`pyfuntides.solver` (compilation avec `COMPILE_SEM_2D` et `ENABLE_PYWRAP`) expose
+chaque instance comme une sous-classe de `Solver`, nommée
+`SEMsolver2DLocalTimeStep_Q<ordre>_onelements` ou `_onnodes`. Les méthodes de
+`Solver` (`compute_fe_init`, `compute_one_step`, `get_mass_matrix`, …) restent
+disponibles, avec en plus :
+
+| Python | C++ |
+|---|---|
+| `create_local_time_step_solver_2d(order, model_location=ONELEMENTS)` | construit le solveur |
+| `configure_local_time_step(coarse_dt, cfl=0.3, nu=0.01)` | `configureLocalTimeStep` |
+| `get_local_time_step_plan()` | `getLocalTimeStepPlan`, en dictionnaire de tableaux NumPy |
+| `build_sem2d_local_time_step_plan(model, cfl, coarse_dt)` | `buildSEM2DLocalTimeStepPlan`, sans solveur |
+| `apply_stiffness`, `apply_fine_support_stiffness`, `apply_effective_stiffness` | mêmes noms (champs Kokkos) |
+| `initialize_previous_field(data, velocity=None)` | `initializePreviousField` |
+| `discrete_energy(data)` | `discreteEnergy` |
+| `set_precomputed_support_metric(enabled)` | `setPrecomputedSupportMetric` |
+| `order`, `model_on_nodes` | paramètres du modèle C++ |
+
+```python
+import pyfuntides.solver as Solver
+lts = Solver.create_local_time_step_solver_2d(4, Solver.ModelLocationType.ONELEMENTS)
+lts.compute_fe_init(model)                       # ModelUnstruct 2-D, par exemple read_gmsh_2d
+lts.configure_local_time_step(dt, cfl, nu=0.01)  # grand pas dt
+# RhsAcoustic : fonction source échantillonnée au petit pas dt/2 (échantillon 2n = temps n dt)
+for n in range(n_steps):
+    lts.compute_one_step(dt, n, data)
+    data.swap_wavefields()
+```
+
+Tests : `tests/units/solver/pywrap/test_solver_2d_lts.py`.
+- Type et plan exposés.
+- Égalité au Verlet de `sem2d` sans zone fine, avec source.
+- Égalité au Verlet à `dt/2` quand tout est fin.
+- Grand pas au-delà de la limite globale : le LTS reste stable et garde son énergie ; le global diverge.
+- Vérification spectrale de `B` par `apply_effective_stiffness`.
+
+Les maillages de ces tests sont des grilles MSH 2.2 écrites par le test.
 
 ## Tests
 
@@ -337,8 +377,9 @@ le surcoût de la boucle (14 % sans zone fine) explique l’essentiel de l’éc
    des traces 4,6 % contre 1,1 % pour le global à `ΔT/2`, rapport 4 attendu à
    l’ordre 2. Les récepteurs sont lus aux grands pas ; une lecture aux sous-pas
    n’est pas faite.
-5. **Intégration** : fabrique des solveurs, interfaces Python, lecteur gmsh,
-   éponge ; option de pas local dans les tirs de makutu ; cas applicatif avec
+5. **Intégration** — *interfaces Python faites le 8 décembre 2026* (section
+   [Utilisation Python](#utilisation-python)) ; restent : fabrique des solveurs,
+   éponge, option de pas local dans les tirs de makutu ; cas applicatif avec
    couche lente mince ou topographie maillée finement. Les interfaces Python
    exposent `SEMsolver2DLocalTimeStep` (configuration du grand pas, plan de
    partition, énergie discrète) ; les validations, aujourd’hui des programmes
