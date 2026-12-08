@@ -138,6 +138,7 @@ inline void bind_solver_base(py::module_& m) {
           py::arg("reference_frequencies"), py::arg("anelasticity_coefficients") = std::vector<float>{})
       .def("set_anisotropy_type", &Solver::setAnisotropyType, py::arg("anisotropy_type"))
       .def("set_interface_property_convention", &Solver::setInterfacePropertyConvention, py::arg("convention"))
+      .def("set_interface_node_side", &Solver::setInterfaceNodeSide, py::arg("solid"))
       .def(
           "set_solid_on_interface_nodes",
           [](Solver& self, const py::array_t<float, py::array::c_style | py::array::forcecast>& vp,
