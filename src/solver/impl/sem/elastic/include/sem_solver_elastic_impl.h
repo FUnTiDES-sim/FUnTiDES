@@ -243,8 +243,8 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
 }
 
 template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES, physicType PHYSICS>
-void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::computeElementContributions_Iso_Team(
-    const DataType& data) {
+template <int kThreadsPerSM>
+void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::launchIsoTeam(const DataType& data) {
   auto mesh_local = m_mesh;
   bool const list_on = m_list_mode_;
   auto list_local = m_elem_list_;
@@ -265,8 +265,6 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
 
   if constexpr (PHYSICS == utils::enums::physicType::kElastic) {
     using ExecSpace = Kokkos::DefaultExecutionSpace;
-    using TeamPolicyType = Kokkos::TeamPolicy<ExecSpace>;
-    using TeamMember = typename TeamPolicyType::member_type;
     using ScratchView1D = Kokkos::View<float*, Kokkos::LayoutRight, ExecSpace::scratch_memory_space,
                                        Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
     using ScratchViewInt = Kokkos::View<int*, Kokkos::LayoutRight, ExecSpace::scratch_memory_space,
@@ -286,6 +284,17 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
     // TeamThreadRange is correct at any team size.
     constexpr int kPreferredTeamSize = ((kPointsPerElement + 31) / 32) * 32;
     int const team_size = std::min<int>(kPreferredTeamSize, ExecSpace().concurrency());
+    // Resident-block limit per SM of the target GPU: asking for more is out of range and ignored by the compiler.
+#if defined(KOKKOS_ARCH_ADA89) || defined(KOKKOS_ARCH_BLACKWELL120)
+    constexpr int kMaxTeamsPerSM = 24;
+#elif defined(KOKKOS_ARCH_TURING75) || defined(KOKKOS_ARCH_AMPERE86) || defined(KOKKOS_ARCH_AMPERE87)
+    constexpr int kMaxTeamsPerSM = 16;
+#else
+    constexpr int kMaxTeamsPerSM = 32;
+#endif
+    constexpr int kMinTeamsPerSM = std::clamp(kThreadsPerSM / kPreferredTeamSize, 1, kMaxTeamsPerSM);
+    using TeamPolicyType = Kokkos::TeamPolicy<ExecSpace, Kokkos::LaunchBounds<kPreferredTeamSize, kMinTeamsPerSM>>;
+    using TeamMember = typename TeamPolicyType::member_type;
     // Constant-Jacobian meshes carry the element geometry (9 inverse-Jacobian
     // entries + the determinant) in a small per-team scratch buffer.
     constexpr bool kConstJac = HasConstantJacobian<MESH_TYPE>::value;
@@ -388,6 +397,34 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
             }
           });
         });
+  }
+
+}
+
+
+template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES, physicType PHYSICS>
+void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::computeElementContributions_Iso_Team(
+    const DataType& data) {
+  // Occupancy target of the kernel, in resident threads per SM: 1024 (default), 1536 or 2048.
+  // Read once from FUNTIDES_ISO_THREADS_PER_SM so that the three variants can be compared with one build.
+  static int const threads_per_sm = [] {
+    char const* value = std::getenv("FUNTIDES_ISO_THREADS_PER_SM");
+    int const parsed = value ? std::atoi(value) : 1024;
+    if (parsed != 1024 && parsed != 1536 && parsed != 2048) {
+      throw std::runtime_error("FUNTIDES_ISO_THREADS_PER_SM must be 1024, 1536 or 2048");
+    }
+    return parsed;
+  }();
+
+  switch (threads_per_sm) {
+    case 1536:
+      launchIsoTeam<1536>(data);
+      break;
+    case 2048:
+      launchIsoTeam<2048>(data);
+      break;
+    default:
+      launchIsoTeam<1024>(data);
   }
 }
 

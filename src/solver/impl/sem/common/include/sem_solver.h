@@ -299,6 +299,9 @@ class SEMsolver : public Solver {
   void computeElementContributions_Iso(const DataType& data);
   void computeElementContributions_Iso_Flat(const DataType& data);
   void computeElementContributions_Iso_Team(const DataType& data);
+  /// Launches the Iso_Team kernel with registers capped so that kThreadsPerSM threads fit on one SM.
+  template <int kThreadsPerSM>
+  void launchIsoTeam(const DataType& data);
   void computeElementContributions_Vti(const DataType& data);
   void computeElementContributions_Vti_Flat(const DataType& data);
   void computeElementContributions_Vti_Team(const DataType& data);
