@@ -52,7 +52,8 @@ struct ModelUnstructData : public ModelDataBase<FloatType, ScalarType> {
    * @param boundaries_t BoundaryFlag value of each node (size n_node), may be empty.
    * @param model_C_tensor_element Per-element 6x6 Voigt elasticity tensor, shape (n_element, 6, 6).
    * @param face_connectivity Optional precomputed face connectivity.
-   * @todo VERIFY: units of the angles model_theta_* and model_phi_* (radians or degrees).
+   *
+   * The angles model_theta_* (tilt from z) and model_phi_* (azimuth from x) are in degrees.
    */
   ModelUnstructData(ScalarType order, ScalarType n_element, ScalarType n_node, FloatType lx, FloatType ly, FloatType lz,
                     bool isModelOnNodes, bool isElastic, arrayInt global_node_index, vectorReal nodes_coords_x,
@@ -463,34 +464,30 @@ class ModelUnstruct final : public ModelApi<FloatType, ScalarType> {
   /**
    * @brief Get the azimuth angle phi at a node.
    * @param n Node index.
-   * @return Azimuth angle phi.
-   * @todo VERIFY: unit of the stored angle (radians here, degrees in computeCTensor).
+   * @return Azimuth angle phi, in degrees.
    */
-  PROXY_HOST_DEVICE ScalarType getModelPhiOnNodes(ScalarType n) const final { return dualAt(model_phi_node_, n); }
+  PROXY_HOST_DEVICE FloatType getModelPhiOnNodes(ScalarType n) const final { return dualAt(model_phi_node_, n); }
 
   /**
    * @brief Get the azimuth angle phi of an element.
    * @param e Element index.
-   * @return Azimuth angle phi.
-   * @todo VERIFY: unit of the stored angle (radians here, degrees in computeCTensor).
+   * @return Azimuth angle phi, in degrees.
    */
-  PROXY_HOST_DEVICE ScalarType getModelPhiOnElement(ScalarType e) const final { return dualAt(model_phi_element_, e); }
+  PROXY_HOST_DEVICE FloatType getModelPhiOnElement(ScalarType e) const final { return dualAt(model_phi_element_, e); }
 
   /**
    * @brief Get the tilt angle theta at a node.
    * @param n Node index.
-   * @return Tilt angle theta.
-   * @todo VERIFY: unit of the stored angle (radians here, degrees in computeCTensor).
+   * @return Tilt angle theta, in degrees.
    */
-  PROXY_HOST_DEVICE ScalarType getModelThetaOnNodes(ScalarType n) const final { return dualAt(model_theta_node_, n); }
+  PROXY_HOST_DEVICE FloatType getModelThetaOnNodes(ScalarType n) const final { return dualAt(model_theta_node_, n); }
 
   /**
    * @brief Get the tilt angle theta of an element.
    * @param e Element index.
-   * @return Tilt angle theta.
-   * @todo VERIFY: unit of the stored angle (radians here, degrees in computeCTensor).
+   * @return Tilt angle theta, in degrees.
    */
-  PROXY_HOST_DEVICE ScalarType getModelThetaOnElement(ScalarType e) const final {
+  PROXY_HOST_DEVICE FloatType getModelThetaOnElement(ScalarType e) const final {
     return dualAt(model_theta_element_, e);
   }
 
