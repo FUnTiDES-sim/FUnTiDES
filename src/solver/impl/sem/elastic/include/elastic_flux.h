@@ -20,6 +20,22 @@ PROXY_HOST_DEVICE void physicalGradient(float const (&J_inv)[3][3], float const 
 }
 
 /**
+ * @brief Physical displacement gradient H[i][t] = du_t/dx_i, for a Z-deformed mesh.
+ * On a z-deformed element the inverse Jacobian has rows (a, 0, 0), (0, b, 0), (c, d, e):
+ * only these five entries are read, which skips the products by zero. * 
+ * @param[in] J_inv Inverse Jacobian, J_inv[r][i] = dxi_r/dx_i.
+ * @param[in] grad_u_ref Reference gradient, grad_u_ref[r][t] = du_t/dxi_r.
+ * @param[out] H Physical gradient.
+ */
+PROXY_HOST_DEVICE void physicalGradientZDeformed(float const (&J_inv)[3][3], float const (&grad_u_ref)[3][3], float (&H)[3][3]) {
+   for (int t = 0; t < 3; ++t) {
+      H[0][t] = J_inv[0][0] * grad_u_ref[0][t] + J_inv[2][0] * grad_u_ref[2][t];
+      H[1][t] = J_inv[1][1] * grad_u_ref[1][t] + J_inv[2][1] * grad_u_ref[2][t];
+      H[2][t] = J_inv[2][2] * grad_u_ref[2][t];
+   }
+}
+
+/**
  * @brief Pull the stress back to the reference element: flux[p][s] = sum_i J_inv[p][i] * sigma[i][s].
  * @param[in] J_inv Inverse Jacobian, J_inv[p][i] = dxi_p/dx_i.
  * @param[in] sigma Cauchy stress, symmetric.
@@ -29,6 +45,22 @@ PROXY_HOST_DEVICE void pullBackStress(float const (&J_inv)[3][3], float const (&
   for (int p = 0; p < 3; ++p)
     for (int s = 0; s < 3; ++s)
       flux[p][s] = J_inv[p][0] * sigma[0][s] + J_inv[p][1] * sigma[1][s] + J_inv[p][2] * sigma[2][s];
+}
+
+/**
+ * @brief Pull the stress back to the reference element: flux[p][s] = sum_i J_inv[p][i] * sigma[i][s], for a z-deformed mesh.
+ * On a z-deformed element the inverse Jacobian has rows (a, 0, 0), (0, b, 0), (c, d, e):
+ * only these five entries are read, which skips the products by zero.
+ * @param[in] J_inv Inverse Jacobian, J_inv[p][i] = dxi_p/dx_i.
+ * @param[in] sigma Cauchy stress, symmetric.
+ * @param[out] flux Reference-element flux.
+ */
+PROXY_HOST_DEVICE void pullBackStressZDeformed(float const (&J_inv)[3][3], float const (&sigma)[3][3], float (&flux)[3][3]) {
+  for (int s = 0; s < 3; ++s) {
+    flux[0][s] = J_inv[0][0] * sigma[0][s];
+    flux[1][s] = J_inv[1][1] * sigma[1][s];
+    flux[2][s] = J_inv[2][0] * sigma[0][s]+ J_inv[2][1] * sigma[1][s]+ J_inv[2][2] * sigma[2][s];
+  }
 }
 
 /**
@@ -150,19 +182,12 @@ PROXY_HOST_DEVICE void ttiCompactFromVti(float c11, float c13, float c33, float 
 }
 
 /**
- * @brief TTI elastic flux from the compact description built by ttiCompactFromVti().
- *
- * Same result as elasticFluxTti() with the equivalent rotated 6x6 tensor.
- *
- * @param[in] J_inv Inverse Jacobian, J_inv[r][i] = dxi_r/dx_i.
- * @param[in] p Compact TTI description.
- * @param[in] grad_u_ref Reference displacement gradient, grad_u_ref[r][t] = du_t/dxi_r.
- * @param[out] flux Reference-element flux.
- */
-PROXY_HOST_DEVICE void elasticFluxTtiCompact(float const (&J_inv)[3][3], float const (&p)[kTtiCompactSize],
-                                             float const (&grad_u_ref)[3][3], float (&flux)[3][3]) {
-  float H[3][3];
-  physicalGradient(J_inv, grad_u_ref, H);
+ * @brief TTI stress from the physical displacement gradient and the compact description.
+ * @param[in] H Physical gradient, H[i][t] = du_t/dx_i.
+ * @param[in] p Compact TTI description built by ttiCompactFromVti().
+ * @param[out] sigma Cauchy stress, symmetric.
+*/
+PROXY_HOST_DEVICE void ttiCompactStress(float const (&H)[3][3], float const (&p)[kTtiCompactSize], float (&sigma)[3][3]) {
   float const e[3][3] = {{H[0][0], 0.5f * (H[0][1] + H[1][0]), 0.5f * (H[0][2] + H[2][0])},
                          {0.5f * (H[0][1] + H[1][0]), H[1][1], 0.5f * (H[1][2] + H[2][1])},
                          {0.5f * (H[0][2] + H[2][0]), 0.5f * (H[1][2] + H[2][1]), H[2][2]}};
@@ -176,13 +201,49 @@ PROXY_HOST_DEVICE void elasticFluxTtiCompact(float const (&J_inv)[3][3], float c
   float const two_mu_t = 2.0f * p[1];
   float const axial = p[2] * tr + p[4] * en;
   float const two_dmu = 2.0f * p[3];
-  float sigma[3][3];
   for (int i = 0; i < 3; ++i)
     for (int j = i; j < 3; ++j) {
       float const s = two_mu_t * e[i][j] + axial * n[i] * n[j] + two_dmu * (n[i] * w[j] + w[i] * n[j]);
       sigma[i][j] = sigma[j][i] = (i == j) ? s + diag : s;
     }
+}
+
+
+/**
+ * @brief TTI elastic flux from the compact description built by ttiCompactFromVti().
+ *
+ * Same result as elasticFluxTti() with the equivalent rotated 6x6 tensor.
+ *
+ * @param[in] J_inv Inverse Jacobian, J_inv[r][i] = dxi_r/dx_i.
+ * @param[in] p Compact TTI description.
+ * @param[in] grad_u_ref Reference displacement gradient, grad_u_ref[r][t] = du_t/dxi_r.
+ * @param[out] flux Reference-element flux.
+ */
+PROXY_HOST_DEVICE void elasticFluxTtiCompact(float const (&J_inv)[3][3], float const (&p)[kTtiCompactSize],
+                                             float const (&grad_u_ref)[3][3], float (&flux)[3][3]) {
+  float H[3][3];
+  physicalGradient(J_inv, grad_u_ref, H);
+  float sigma[3][3];
+  ttiCompactStress(H, p, sigma);
   pullBackStress(J_inv, sigma, flux);
+}
+
+/**
+ * @brief TTI elastic flux from the compact description built by ttiCompactFromVti(), for a z-deformed mesh.
+ * On a z-deformed element the inverse Jacobian has rows (a, 0, 0), (0, b, 0), (c, d, e):
+ * only these five entries are read, which skips the products by zero.
+ * @param[in] J_inv Inverse Jacobian, J_inv[r][i] = dxi_r/dx_i.
+ * @param[in] p Compact TTI description.
+ * @param[in] grad_u_ref Reference displacement gradient, grad_u_ref[r][t] = du_t/dxi_r.
+ * @param[out] flux Reference-element flux.
+ */
+PROXY_HOST_DEVICE void elasticFluxTtiCompactZDeformed(float const (&J_inv)[3][3], float const (&p)[kTtiCompactSize],
+                                    float const (&grad_u_ref)[3][3], float (&flux)[3][3]) {
+  float H[3][3];
+  physicalGradientZDeformed(J_inv, grad_u_ref, H);
+  float sigma[3][3];
+  ttiCompactStress(H, p, sigma);
+  pullBackStressZDeformed(J_inv, sigma, flux);
 }
 
 }  // namespace flux

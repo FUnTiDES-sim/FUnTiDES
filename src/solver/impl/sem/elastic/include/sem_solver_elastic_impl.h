@@ -541,7 +541,7 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::lau
                 p[j] = lo.v[j];
                 p[j + 4] = hi.v[j];
               }
-              flux::elasticFluxTtiCompact(J_inv, p, grad_u_ref, flux);
+              flux::elasticFluxTtiCompactZDeformed(J_inv, p, grad_u_ref, flux);
             };
 
             INTEGRAL_TYPE::computeElasticStiffnessSumFactTeamZDeformed(team, g0.v[0], g0.v[1], Z, localFields,
