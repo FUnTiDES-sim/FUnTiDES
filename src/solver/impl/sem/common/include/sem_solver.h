@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <cstdlib>
 
 #include "data_type.h"
 #include "elastic_flux.h"
@@ -40,6 +41,33 @@ inline auto lightWeightRange(int const n) { return lightWeight(Kokkos::RangePoli
 struct alignas(16) Float4 {
   float v[4];
 };
+
+/// @brief Occupancy target of the team kernels, in resident threads per SM: 1024 (default), 1536 or 2048.
+///
+/// Read once from FUNTIDES_THREADS_PER_SM so that the variants can be compared with one build.
+inline int threadsPerSMTarget() {
+   static int const value = [] {
+    char const* env = std::getenv("FUNTIDES_THREADS_PER_SM");
+    int const parsed = env ? std::atoi(env) : 1024;
+    if (parsed != 1024 && parsed != 1536 && parsed != 2048) {
+      throw std::runtime_error("FUNTIDES_THREADS_PER_SM must be 1024, 1536 or 2048");
+    }
+    return parsed;
+  }();
+  return value;
+}
+
+    // Resident-block limit per SM of the target GPU: asking for more is out of range and ignored by the compiler.
+  #if defined(KOKKOS_ARCH_ADA89) || defined(KOKKOS_ARCH_BLACKWELL120)
+    inline constexpr int kMaxTeamsPerSM = 24;
+#elif defined(KOKKOS_ARCH_TURING75) || defined(KOKKOS_ARCH_AMPERE86) || defined(KOKKOS_ARCH_AMPERE87)
+    inline constexpr int kMaxTeamsPerSM = 16;
+#else
+    inline constexpr int kMaxTeamsPerSM = 32;
+#endif
+  
+
+
 }  // namespace detail
 
 /**
@@ -302,6 +330,8 @@ class SEMsolver : public Solver {
   /// Launches the Iso_Team kernel with registers capped so that kThreadsPerSM threads fit on one SM.
   template <int kThreadsPerSM>
   void launchIsoTeam(const DataType& data);
+  template <int kThreadsPerSM>
+  void launchTtiTeamZ(const DataType& data);
   void computeElementContributions_Vti(const DataType& data);
   void computeElementContributions_Vti_Flat(const DataType& data);
   void computeElementContributions_Vti_Team(const DataType& data);
