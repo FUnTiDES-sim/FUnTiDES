@@ -436,9 +436,7 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::lau
     int const resident_teams = std::max<int>(1, ExecSpace().concurrency() / kPreferredTeamSize);
     // J00, J11 and the eight vertex z; the last entry of the geometry table is unused in elastic.
     constexpr int kGeomEntries = kZGeomStride - 1;
-    // Above 1024 threads per SM the prefetched values of the next elements are spilled to local memory.
-    constexpr bool kPipeline = kThreadsPerSM == 1024;
-    bool const pipelined = kPipeline && team_size >= std::max(kPointsPerElement, kGeomEntries);
+    bool const pipelined = team_size >= std::max(kPointsPerElement, kGeomEntries);
     int const elems_per_team = pipelined ? std::clamp(n_iter / (kMinWaves * resident_teams), 1, kMaxElemsPerTeam) : 1;
     TeamPolicyType policy((n_iter + elems_per_team - 1) / elems_per_team, team_size);
     // One float block: fields (then forces), fluxes, basis table and element geometry. The geometry is
@@ -469,8 +467,8 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::lau
           int const first_rank = team.league_rank() * elems_per_team;
           int const n_here = Kokkos::min(elems_per_team, n_iter - first_rank);
           int const point = team.team_rank();
-          bool const owns_point =  kPipeline && pipelined && point < kPointsPerElement;
-          bool const carries_geom = kPipeline && pipelined && point < kGeomEntries;
+          bool const owns_point = pipelined && point < kPointsPerElement;
+          bool const carries_geom = pipelined && point < kGeomEntries;
 
           // Same two-stage pipeline as computeElementContributions_Acoustic_TeamZ().
           int ahead_node = 0;
@@ -490,7 +488,7 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::lau
             }
             if (carries_geom) next_geom = zgeom(point * nElems + ahead_e);
           };
-          if (kPipeline && pipelined) {
+          if (pipelined) {
             load_index(first_rank);
             load_values();
             if (n_here > 1) load_index(first_rank + 1);
@@ -505,7 +503,7 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::lau
                                    [&](const int idx) { basisTab[idx] = basisTabGlobal[idx]; });
             }
 
-            if (kPipeline && pipelined) {
+            if (pipelined) {
               if (owns_point) {
                 nodeIdx(point) = next_node;
                 for (int f = 0; f < kNumFields; ++f) localFields[f * kPointsPerElement + point] = next_fields[f];
