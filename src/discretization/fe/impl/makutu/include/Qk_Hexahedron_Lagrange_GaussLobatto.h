@@ -681,7 +681,7 @@ class Qk_Hexahedron_Lagrange_GaussLobatto {
    * @tparam GEOM Callable real_t(int qa, int qb, int qc, real_t const (&alpha)[3], real_t (&invJ)[3][3]),
    * returns det(J); alpha holds the interpolation coordinates of qa, qb, qc.
    */
-  template <bool kTab, typename TEAM_MEMBER, typename GEOM, typename FUNC1>
+  template <bool kTab, bool kVec4, typename TEAM_MEMBER, typename GEOM, typename FUNC1>
   PROXY_HOST_DEVICE static void elasticStiffnessSumFactTeamImpl(TEAM_MEMBER const &team, GEOM &&geom_at,
                                                                 real_t const *u_local, real_t *f_local, real_t *F,
                                                                 FUNC1 &&func1, real_t const *basis_tab);
@@ -1549,11 +1549,16 @@ PROXY_HOST_DEVICE void Qk_Hexahedron_Lagrange_GaussLobatto<GL_BASIS>::computeEla
 }
 
 template <typename GL_BASIS>
-template <bool kTab, typename TEAM_MEMBER, typename GEOM, typename FUNC1>
+template <bool kTab, bool kVec4, typename TEAM_MEMBER, typename GEOM, typename FUNC1>
 PROXY_HOST_DEVICE void Qk_Hexahedron_Lagrange_GaussLobatto<GL_BASIS>::elasticStiffnessSumFactTeamImpl(
     TEAM_MEMBER const &team, GEOM &&geom_at, real_t const *u_local, real_t *f_local, real_t *F, FUNC1 &&func1,
     real_t const *basis_tab) {
   constexpr int n = num1dNodes;
+  struct alignas(16) Real4 {
+    real_t v[4];
+  };
+  constexpr bool kXiVec = kVec4 && n == 4 && sizeof(real_t) == 4;
+
   // With runtime indices, the basis functions compile to branches returning doubles; the table avoids both.
   auto const grad = [&](int const q, int const p) -> real_t {
     if constexpr (kTab) {
@@ -1584,6 +1589,14 @@ PROXY_HOST_DEVICE void Qk_Hexahedron_Lagrange_GaussLobatto<GL_BASIS>::elasticSti
     GL_BASIS::TensorProduct3D::multiIndex(q, qa, qb, qc);
 
     real_t grad_u_ref[3][3] = {{0}};
+    if constexpr (kXiVec) {
+      // The four nodes of the xi line through q are contiguous: one 16-byte load per component.
+      int const line = GL_BASIS::TensorProduct3D::linearIndex(0, qb, qc);
+      for (int s = 0; s < 3; ++s) {
+        Real4 const ux = *reinterpret_cast<Real4 const *>(u_local + s * numNodes + line);
+        for (int i = 0; i < n; ++i) grad_u_ref[0][s] += grad(i, qa) * ux.v[i];
+      }
+    }
     for (int i = 0; i < n; ++i) {
       int const ibc = GL_BASIS::TensorProduct3D::linearIndex(i, qb, qc);
       int const aic = GL_BASIS::TensorProduct3D::linearIndex(qa, i, qc);
@@ -1592,7 +1605,7 @@ PROXY_HOST_DEVICE void Qk_Hexahedron_Lagrange_GaussLobatto<GL_BASIS>::elasticSti
       real_t const geta = grad(i, qb);
       real_t const gzeta = grad(i, qc);
       for (int s = 0; s < 3; ++s) {
-        grad_u_ref[0][s] += gxi * u_local[s * numNodes + ibc];
+        if constexpr (!kXiVec) grad_u_ref[0][s] += gxi * u_local[s * numNodes + ibc];
         grad_u_ref[1][s] += geta * u_local[s * numNodes + aic];
         grad_u_ref[2][s] += gzeta * u_local[s * numNodes + abi];
       }
@@ -1618,10 +1631,19 @@ PROXY_HOST_DEVICE void Qk_Hexahedron_Lagrange_GaussLobatto<GL_BASIS>::elasticSti
     GL_BASIS::TensorProduct3D::multiIndex(node, ia, ib, ic);
 
     real_t v[3] = {0};
-    for (int qa = 0; qa < n; ++qa) {
-      int const q_xi = GL_BASIS::TensorProduct3D::linearIndex(qa, ib, ic);
-      real_t const g = grad(ia, qa);
-      for (int f = 0; f < 3; ++f) v[f] += g * F[(0 * 3 + f) * numNodes + q_xi];
+    if constexpr (kXiVec) {
+      // The four points of the xi line through the node are contiguous: one 16-byte load per component.
+      int const line = GL_BASIS::TensorProduct3D::linearIndex(0, ib, ic);
+      for (int f = 0; f < 3; ++f) {
+        Real4 const Fx = *reinterpret_cast<Real4 const *>(F + (0 * 3 + f) * numNodes + line);
+        for (int qa = 0; qa < n; ++qa) v[f] += grad(ia, qa) * Fx.v[qa];
+      }
+    } else {
+      for (int qa = 0; qa < n; ++qa) {
+        int const q_xi = GL_BASIS::TensorProduct3D::linearIndex(qa, ib, ic);
+        real_t const g = grad(ia, qa);
+        for (int f = 0; f < 3; ++f) v[f] += g * F[(0 * 3 + f) * numNodes + q_xi];
+      }
     }
     for (int qb = 0; qb < n; ++qb) {
       int const q_eta = GL_BASIS::TensorProduct3D::linearIndex(ia, qb, ic);
@@ -1647,9 +1669,9 @@ PROXY_HOST_DEVICE void Qk_Hexahedron_Lagrange_GaussLobatto<GL_BASIS>::computeEla
     return invert3x3(J_inv);
   };
   if (basis_tab != nullptr)
-    elasticStiffnessSumFactTeamImpl<true>(team, geom_at, u_local, f_local, F, func1, basis_tab);
+    elasticStiffnessSumFactTeamImpl<true,false>(team, geom_at, u_local, f_local, F, func1, basis_tab);
   else
-    elasticStiffnessSumFactTeamImpl<false>(team, geom_at, u_local, f_local, F, func1, basis_tab);
+    elasticStiffnessSumFactTeamImpl<false,false>(team, geom_at, u_local, f_local, F, func1, basis_tab);
 }
 
 template <typename GL_BASIS>
@@ -1664,9 +1686,9 @@ PROXY_HOST_DEVICE void Qk_Hexahedron_Lagrange_GaussLobatto<GL_BASIS>::computeEla
     return geom[9];
   };
   if (basis_tab != nullptr)
-    elasticStiffnessSumFactTeamImpl<true>(team, geom_at, u_local, f_local, F, func1, basis_tab);
+    elasticStiffnessSumFactTeamImpl<true,false>(team, geom_at, u_local, f_local, F, func1, basis_tab);
   else
-    elasticStiffnessSumFactTeamImpl<false>(team, geom_at, u_local, f_local, F, func1, basis_tab);
+    elasticStiffnessSumFactTeamImpl<false,false>(team, geom_at, u_local, f_local, F, func1, basis_tab);
 }
 
 template <typename GL_BASIS>
@@ -1679,7 +1701,7 @@ PROXY_HOST_DEVICE void Qk_Hexahedron_Lagrange_GaussLobatto<GL_BASIS>::computeEla
   auto const geom_at = [&](int, int, int, real_t const(&alpha)[3], real_t(&J_inv)[3][3]) -> real_t {
     return invJacobianZDeformedBilinear(alpha, J00, J11, dZ, J_inv);
   };
-  elasticStiffnessSumFactTeamImpl<true>(team, geom_at, u_local, f_local, F, func1, basis_tab);
+  elasticStiffnessSumFactTeamImpl<true, true>(team, geom_at, u_local, f_local, F, func1, basis_tab);
 }
 
 template <typename GL_BASIS>
