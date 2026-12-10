@@ -299,7 +299,8 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::lau
     size_t const bytes_geom = kConstJac ? ScratchView1D::shmem_size(10) : 0;
     size_t const bytes_tab = ScratchView1D::shmem_size(INTEGRAL_TYPE::kBasisTableSize);
     size_t const bytes_idx = ScratchViewInt::shmem_size(kPointsPerElement);
-    policy.set_scratch_size(0, Kokkos::PerTeam(bytes_fields + bytes_flux + bytes_geom + bytes_tab + bytes_idx));
+    policy.set_scratch_size(0, Kokkos::PerTeam(bytes_fields + bytes_flux + bytes_geom + bytes_tab + bytes_idx
+                             +2 * alignof(detail::Float4)));
 
     Kokkos::parallel_for(
         "Solver Element Contribution Iso Team", policy, KOKKOS_LAMBDA(const TeamMember& team) {
@@ -307,8 +308,13 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::lau
           int const elementNumber = list_on ? list_local[_loop_idx] : _loop_idx;
 
           // Displacements in, forces out, same storage.
-          ScratchView1D localFields(team.team_scratch(0), kNumFields * kPointsPerElement);
-          ScratchView1D fluxScratch(team.team_scratch(0), 9 * kPointsPerElement);
+          // Aligned for the 16-byte loads of the stiffness kernel.
+          ScratchView1D localFields(
+              static_cast<float*>(team.team_scratch(0).get_shmem_aligned(bytes_fields, alignof(detail::Float4))),
+              kNumFields * kPointsPerElement);
+          ScratchView1D fluxScratch(
+              static_cast<float*>(team.team_scratch(0).get_shmem_aligned(bytes_flux, alignof(detail::Float4))),
+              9 * kPointsPerElement);
           ScratchView1D basisTab(team.team_scratch(0), INTEGRAL_TYPE::kBasisTableSize);
           // Global index of each node, read once here and reused by the callback and the scatter.
           ScratchViewInt nodeIdx(team.team_scratch(0), kPointsPerElement);
@@ -745,7 +751,8 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
     size_t const bytes_geom = kConstJac ? ScratchView1D::shmem_size(10) : 0;
     size_t const bytes_tab = ScratchView1D::shmem_size(INTEGRAL_TYPE::kBasisTableSize);
     size_t const bytes_idx = ScratchViewInt::shmem_size(kPointsPerElement);
-    policy.set_scratch_size(0, Kokkos::PerTeam(bytes_fields + bytes_flux + bytes_geom + bytes_tab + bytes_idx));
+    policy.set_scratch_size(0, Kokkos::PerTeam(bytes_fields + bytes_flux + bytes_geom + bytes_tab + bytes_idx
+                             +2 * alignof(detail::Float4)));
 
     Kokkos::parallel_for(
         "Solver Element Contribution Vti Team", policy, KOKKOS_LAMBDA(const TeamMember& team) {
@@ -753,8 +760,12 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
           int const elementNumber = list_on ? list_local[_loop_idx] : _loop_idx;
 
           // Displacements in, forces out, same storage.
-          ScratchView1D localFields(team.team_scratch(0), kNumFields * kPointsPerElement);
-          ScratchView1D fluxScratch(team.team_scratch(0), 9 * kPointsPerElement);
+          ScratchView1D localFields(
+              static_cast<float*>(team.team_scratch(0).get_shmem_aligned(bytes_fields, alignof(detail::Float4))),
+              kNumFields * kPointsPerElement);
+          ScratchView1D fluxScratch(
+              static_cast<float*>(team.team_scratch(0).get_shmem_aligned(bytes_flux, alignof(detail::Float4))),
+              9 * kPointsPerElement);
           ScratchView1D basisTab(team.team_scratch(0), INTEGRAL_TYPE::kBasisTableSize);
           // Global index of each node, read once here and reused by the callback and the scatter.
           ScratchViewInt nodeIdx(team.team_scratch(0), kPointsPerElement);
@@ -1041,7 +1052,8 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
     size_t const bytes_geom = kConstJac ? ScratchView1D::shmem_size(10) : 0;
     size_t const bytes_tab = ScratchView1D::shmem_size(INTEGRAL_TYPE::kBasisTableSize);
     size_t const bytes_idx = ScratchViewInt::shmem_size(kPointsPerElement);
-    policy.set_scratch_size(0, Kokkos::PerTeam(bytes_fields + bytes_flux + bytes_geom + bytes_tab + bytes_idx));
+    policy.set_scratch_size(0, Kokkos::PerTeam(bytes_fields + bytes_flux + bytes_geom + bytes_tab + bytes_idx
+                             +2 * alignof(detail::Float4)));
 
     Kokkos::parallel_for(
         "Solver Element Contribution Tti Team", policy, KOKKOS_LAMBDA(const TeamMember& team) {
@@ -1049,8 +1061,12 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
           int const elementNumber = list_on ? list_local[_loop_idx] : _loop_idx;
 
           // Displacements in, forces out, same storage.
-          ScratchView1D localFields(team.team_scratch(0), kNumFields * kPointsPerElement);
-          ScratchView1D fluxScratch(team.team_scratch(0), 9 * kPointsPerElement);
+          ScratchView1D localFields(
+              static_cast<float*>(team.team_scratch(0).get_shmem_aligned(bytes_fields, alignof(detail::Float4))),
+              kNumFields * kPointsPerElement);
+          ScratchView1D fluxScratch(
+              static_cast<float*>(team.team_scratch(0).get_shmem_aligned(bytes_flux, alignof(detail::Float4))),
+              9 * kPointsPerElement);
           ScratchView1D basisTab(team.team_scratch(0), INTEGRAL_TYPE::kBasisTableSize);
           // Global index of each node, read once here and reused by the callback and the scatter.
           ScratchViewInt nodeIdx(team.team_scratch(0), kPointsPerElement);
