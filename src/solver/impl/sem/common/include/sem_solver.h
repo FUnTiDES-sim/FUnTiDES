@@ -332,6 +332,10 @@ class SEMsolver : public Solver {
   void launchIsoTeam(const DataType& data);
   template <int kThreadsPerSM>
   void launchTtiTeamZ(const DataType& data);
+  /// Runs the elastic stiffness on a z-deformed mesh; node_flux(gIndex, J_inv, grad_u_ref, flux)
+  /// gives the stress flux at global node gIndex.
+  template <int kThreadsPerSM, typename NodeFlux>
+  void launchElasticTeamZ(const DataType& data, char const* label, NodeFlux const& node_flux);
   template <int kThreadsPerSM>
   void launchIsoTeamZ(const DataType& data);
   void computeElementContributions_Vti(const DataType& data);
