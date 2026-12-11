@@ -332,6 +332,8 @@ class SEMsolver : public Solver {
   void launchIsoTeam(const DataType& data);
   template <int kThreadsPerSM>
   void launchTtiTeamZ(const DataType& data);
+  template <int kThreadsPerSM>
+  void launchIsoTeamZ(const DataType& data);
   void computeElementContributions_Vti(const DataType& data);
   void computeElementContributions_Vti_Flat(const DataType& data);
   void computeElementContributions_Vti_Team(const DataType& data);
