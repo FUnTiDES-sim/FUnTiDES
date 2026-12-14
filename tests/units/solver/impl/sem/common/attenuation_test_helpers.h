@@ -112,7 +112,6 @@ inline float runAcousticSimulation(std::shared_ptr<model::ModelApi<float, int>> 
   return fieldL2Norm(data.getCurrentField(0), numNodes);
 }
 
-
 }  // namespace test
 }  // namespace solver
 

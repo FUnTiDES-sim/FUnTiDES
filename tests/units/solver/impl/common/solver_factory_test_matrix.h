@@ -32,4 +32,3 @@ inline std::vector<SolverTestParams> PhysicsMatrix(utils::enums::physicType phys
 }  // namespace solver::solver_factory
 
 #endif  // FUNTIDES_TESTS_UNITS_SOLVER_IMPL_COMMON_SOLVER_FACTORY_TEST_MATRIX_H_
-
