@@ -328,8 +328,8 @@ class SEMsolver : public Solver {
    * @param delta Thomsen parameter delta.
    * @param epsilon Thomsen parameter epsilon.
    * @param gamma Thomsen parameter gamma.
-   * @param phi Azimuthal angle (radians).
-   * @param theta Dip angle (radians).
+   * @param phi Azimuthal angle (degrees).
+   * @param theta Tilt angle from z (degrees).
    * @param[out] C 6x6 elasticity matrix.
    * @todo VERIFY: Voigt component order of C.
    */

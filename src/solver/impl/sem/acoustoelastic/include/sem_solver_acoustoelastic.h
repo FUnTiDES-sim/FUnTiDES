@@ -154,6 +154,13 @@ class SEMsolverAcoustoElastic : public Solver {
     m_rho_solid_node_ = rho;
   }
 
+  void setInterfaceNodeSide(bool solid) override {
+    // Let the kernels reading the model finish before it changes, and the change land before they resume.
+    Kokkos::fence();
+    SetInterfaceNodeProps(solid);
+    Kokkos::fence();
+  }
+
   void setSLSAttenuation(const vectorReal& reference_frequencies,
                          const vectorReal& anelasticity_coefficients = vectorReal()) override {
     m_acoustic_solver_.setSLSAttenuation(reference_frequencies, anelasticity_coefficients);

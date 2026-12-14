@@ -99,24 +99,18 @@ Or just all tests:
 ctest
 ```
 
-The validation against analytical solutions (`make validate`) runs the `funtides-sem`
-driver and lives with it in the FUnTiDES-App repository.
+The validation of the Python bindings against analytical solutions lives in
+`tests/validation` (see [Validation against analytical solutions](#validation-against-analytical-solutions)).
+The validation of the `funtides-sem` driver (`make validate`) lives with it in the
+FUnTiDES-App repository.
 
 ### Step 4: Run Examples
 
 The `funtides-sem` command-line driver and its YAML launcher (`run_funtides.py`) are
 provided by the FUnTiDES-App repository, which builds against an installed FUnTiDES.
 
-The Python and MPI examples are provided in the `examples` folder:
-
-```sh
-# Run a simple Python cartesian solver example
-python3 examples/solver_cartesian.py --ex 100 --ey 100 --ez 100 --order 2
-
-# Run an MPI-distributed Python cartesian solver (requires MPI)
-mpirun -n 4 python3 examples/solver_cartesian_mpi.py --ex 200 --snap_interval 20
-
-```
+The Python and MPI examples using `pyfuntides` are also provided by the FUnTiDES-App
+repository, in its `examples/python` folder.
 
 > **Note**: A dedicated python env can be made via TPLs.
 
@@ -144,7 +138,8 @@ export PYTHONPATH=$PYTHONPATH:$MY_INSTALL_DIR/python
 ```
 
 Note: if *pykokkos* is not in your python environment, also extend your `PYTHONPATH` to make the kokkos package visible.
-Some examples on how to use the wrappers are available in the [`examples`](examples/) folder.
+Examples on how to use the wrappers are available in the `examples/python` folder of the
+FUnTiDES-App repository.
 
 ### Tests & Benchmarks
 
@@ -168,6 +163,26 @@ unless `--run-slow` is given:
 
 ```bash
 pytest -vv -s tests/integration/test_self_adjoint.py --run-slow --kokkos-num-threads=12
+```
+
+#### Validation against analytical solutions
+
+`tests/validation` compares full simulations with closed-form solutions, one case per
+method, physics, order and mesh. The cases are marked `slow`:
+
+```bash
+# Every case
+pytest -vv tests/validation --run-slow --kokkos-num-threads=12
+# A subset, selected by case name
+pytest -vv tests/validation --run-slow -k "acoustic and order2"
+```
+
+The same cases can be run without pytest, filtered by method, physics, mesh or order:
+
+```bash
+python3 tests/validation/run_validation.py --list
+python3 tests/validation/run_validation.py --method sem dgsem
+python3 tests/validation/run_validation.py --physics acoustic --mesh cartesian --order 2
 ```
 
 To run python benchmarks (default is using 6 threads):
