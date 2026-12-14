@@ -20,7 +20,17 @@ namespace gradient {
  *   grad_lambda = - sum_t sum_e integral div(u*) div(u) dOmega
  *   grad_mu     = - sum_t sum_e integral 2 eps(u*) : eps(u) dOmega
  *
- * For TTI media the strain interaction uses the full 6x6 Voigt elasticity tensor.
+ * TTI mode (DifferentiatorDataElastic::m_tti, model on nodes only): the stiffness is the tensor C of
+ * computeCTensor() built from each node's vp, vs, rho, Thomsen parameters and angles, and the three
+ * outputs are, with e() the Voigt engineering strain,
+ *
+ *   gradient 0 = + sum_t integral u_dd* . u dOmega            (kinetic part only, as in isotropic mode)
+ *   gradient 1 = + sum_t integral e(u*)^T dC/dvp e(u) dOmega
+ *   gradient 2 = + sum_t integral e(u*)^T dC/dvs e(u) dOmega
+ *
+ * (same sign convention as the isotropic outputs); Thomsen parameters and angles are held fixed.
+ * C is rho times a function of (vp, vs) homogeneous of degree 2, so the stiffness part of the rho
+ * sensitivity is (vp * gradient 1 + vs * gradient 2) / (2 rho) per node, left to the caller.
  * The model can be discretized on nodes or on elements (see IS_MODEL_ON_NODES).
  *
  * @tparam ORDER              Polynomial order of the spectral elements.
@@ -107,6 +117,19 @@ class DifferentiatorElastic : public Differentiator {
                       vectorReal const uz_dt2, vectorReal const ux_pp, vectorReal const uy_pp, vectorReal const uz_pp,
                       bool fromLevels, vectorReal const gradRho, vectorReal const gradLambda, vectorReal const gradMu,
                       int firstElement, int lastElement) const;
+
+  /**
+   * @brief TTI-mode gradient kernel, model on nodes: outputs the kinetic rho term, d/dvp and d/dvs (see the
+   *        class doc).
+   *
+   * Parameters as computeOnNodes(); gradRho, gradVp and gradVs have one value per node.
+   */
+  void computeOnNodesTti(MESH_TYPE mesh, float dt, vectorReal const ux_fwd, vectorReal const uy_fwd,
+                         vectorReal const uz_fwd, vectorReal const ux_adj, vectorReal const uy_adj,
+                         vectorReal const uz_adj, vectorReal const ux_dt2, vectorReal const uy_dt2,
+                         vectorReal const uz_dt2, vectorReal const ux_pp, vectorReal const uy_pp,
+                         vectorReal const uz_pp, bool fromLevels, vectorReal const gradRho, vectorReal const gradVp,
+                         vectorReal const gradVs, int firstElement, int lastElement) const;
 
   /**
    * @brief Build the geometric mass matrix (nodal volumes without model factors).

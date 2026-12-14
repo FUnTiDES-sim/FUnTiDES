@@ -208,7 +208,6 @@ Or just all tests:
 ctest
 ```
 
-<<<<<<< HEAD
 When the tests of a build directory run while another FUnTiDES is installed in a
 directory listed in `LD_LIBRARY_PATH` (e.g. after sourcing `funtides_env.sh`), the test
 executables load the installed libraries instead of their own (`LD_LIBRARY_PATH` comes
@@ -224,19 +223,8 @@ FUnTiDES-App repository.
 The `funtides-sem` command-line driver and its YAML launcher (`run_funtides.py`) are
 provided by the FUnTiDES-App repository, which builds against an installed FUnTiDES.
 
-The Python and MPI examples are provided in the `examples` folder. They need the Python
-package (Step 4) and their own requirements (`matplotlib`); the MPI example also needs
-`mpi4py` (installed in `tpl-venv`):
-
-```sh
-pip install -r examples/requirements.txt
-
-# Run a simple Python cartesian solver example
-python3 examples/solver_cartesian.py --ex 100 --ey 100 --ez 100 --order 2
-
-# Run an MPI-distributed Python cartesian solver (requires MPI)
-mpirun -n 4 python3 examples/solver_cartesian_mpi.py --ex 200 --snap_interval 20
-```
+The Python and MPI examples using `pyfuntides` are also provided by the FUnTiDES-App
+repository, in its `examples/python` folder.
 
 ## 🐍 Python wrappers
 
@@ -264,8 +252,8 @@ Source the generated environment script (Step 4), which makes the *pyfuntides*,
 source <install prefix>/funtides_env.sh
 ```
 
-Some examples on how to use the wrappers are available
-in the [`examples`](examples/) folder.
+Examples on how to use the wrappers are available in the `examples/python` folder of the
+FUnTiDES-App repository.
 
 ### Tests & Benchmarks
 
