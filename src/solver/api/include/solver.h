@@ -263,6 +263,17 @@ class Solver {
   virtual void setSolidOnInterfaceNodes(const vectorReal&, const vectorReal&, const vectorReal&) {}
 
   /**
+   * @brief Put the solid (true) or the fluid (false) vp, vs and rho on the acoustic/elastic interface nodes
+   * of the model.
+   *
+   * The elastic kernel runs on the solid side; between time steps the model holds the fluid side (vs = 0).
+   * A gradient kernel that reads the model on the nodes (TTI) must run on the solid side too. No-op for the
+   * solvers that have no such interface or whose model is not on the nodes.
+   * @param solid True for the solid side, false for the fluid one.
+   */
+  virtual void setInterfaceNodeSide(bool /*solid*/) {}
+
+  /**
    * @brief Enable viscoelastic attenuation with standard linear solids (SLS),
    * or disable it with an empty reference_frequencies.
    *
