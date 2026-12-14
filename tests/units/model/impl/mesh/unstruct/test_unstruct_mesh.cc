@@ -527,6 +527,40 @@ TYPED_TEST(ModelUnstructTest, ElasticMaterialVsAndThomsens) {
   EXPECT_EQ(model.getModelPhiOnElement(0), 0);
 }
 
+TYPED_TEST(ModelUnstructTest, TtiAnglesAreNotTruncated) {
+  // The angle accessors returned ScalarType, which cut 33.7 degrees to 33 and every angle below 1 to 0.
+  using F = typename TestFixture::FloatType;
+  ModelUnstructData<F, typename TestFixture::ScalarType> data;
+  data.order_ = 1;
+  data.n_element_ = 1;
+  data.n_node_ = 8;
+  data.lx_ = data.ly_ = data.lz_ = 1.0;
+  data.isModelOnNodes_ = true;
+  data.isElastic_ = true;
+  data.global_node_index_ = allocateArray2D<dualArrayInt>(1, 8);
+  data.nodes_coords_x_ = allocateVector<dualVectorReal>(8);
+  data.nodes_coords_y_ = allocateVector<dualVectorReal>(8);
+  data.nodes_coords_z_ = allocateVector<dualVectorReal>(8);
+  data.model_theta_node_ = allocateVector<dualVectorReal>(8);
+  data.model_phi_node_ = allocateVector<dualVectorReal>(8);
+  data.model_theta_element_ = allocateVector<dualVectorReal>(1);
+  data.model_phi_element_ = allocateVector<dualVectorReal>(1);
+  TestFixture::fillGeometry(data);
+  for (int i = 0; i < 8; ++i) {
+    data.model_theta_node_.view_host()(i) = 33.7f + 0.1f * i;
+    data.model_phi_node_.view_host()(i) = 0.4f + 0.25f * i;
+  }
+  data.model_theta_element_.view_host()(0) = 57.88f;
+  data.model_phi_element_.view_host()(0) = 0.6f;
+  typename TestFixture::ModelType model(data);
+  for (int i = 0; i < 8; ++i) {
+    EXPECT_FLOAT_EQ(model.getModelThetaOnNodes(i), 33.7f + 0.1f * i);
+    EXPECT_FLOAT_EQ(model.getModelPhiOnNodes(i), 0.4f + 0.25f * i);
+  }
+  EXPECT_FLOAT_EQ(model.getModelThetaOnElement(0), 57.88f);
+  EXPECT_FLOAT_EQ(model.getModelPhiOnElement(0), 0.6f);
+}
+
 // ============================================================================
 // initElasticityTensors
 // ============================================================================
