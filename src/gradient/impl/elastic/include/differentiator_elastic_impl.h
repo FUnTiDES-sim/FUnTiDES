@@ -2,9 +2,11 @@
 #define FUNTIDES_GRADIENT_IMPL_ELASTIC_INCLUDE_DIFFERENTIATOR_ELASTIC_IMPL_H_
 
 #include <Kokkos_Core.hpp>
+#include <stdexcept>
 #include <typeinfo>
 
 #include "differentiator_elastic.h"
+#include "elasticity_utils.h"
 
 namespace gradient {
 
@@ -46,7 +48,13 @@ void DifferentiatorElastic<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES>::
   int const firstElement = myData.m_firstElement;
   int const lastElement = myData.m_lastElement < 0 ? myMesh.getNumberOfElements() : myData.m_lastElement;
 
-  if constexpr (!IS_MODEL_ON_NODES)
+  if (myData.m_tti) {
+    if constexpr (!IS_MODEL_ON_NODES)
+      throw std::invalid_argument("DifferentiatorElastic: the TTI gradient needs the model on nodes");
+    else
+      computeOnNodesTti(myMesh, dt, ux_fwd, uy_fwd, uz_fwd, ux_adj, uy_adj, uz_adj, ux_dt2, uy_dt2, uz_dt2, ux_pp,
+                        uy_pp, uz_pp, fromLevels, gradRho, gradLambda, gradMu, firstElement, lastElement);
+  } else if constexpr (!IS_MODEL_ON_NODES)
     computeOnElements(myMesh, dt, ux_fwd, uy_fwd, uz_fwd, ux_adj, uy_adj, uz_adj, ux_dt2, uy_dt2, uz_dt2, ux_pp, uy_pp,
                       uz_pp, fromLevels, gradRho, gradLambda, gradMu, firstElement, lastElement);
   else
@@ -388,6 +396,117 @@ void DifferentiatorElastic<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES>::
           ATOMICADD(gradRho(localGIdx[q]), dot * wdetJ);
           ATOMICADD(gradLambda(localGIdx[q]), strainDiv[q] * wdetJ);
           ATOMICADD(gradMu(localGIdx[q]), strainEps[q] * wdetJ);
+        });
+      });
+}
+
+template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES>
+void DifferentiatorElastic<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES>::computeOnNodesTti(
+    MESH_TYPE mesh, float dt, vectorReal const ux_fwd, vectorReal const uy_fwd, vectorReal const uz_fwd,
+    vectorReal const ux_adj, vectorReal const uy_adj, vectorReal const uz_adj, vectorReal const ux_dt2,
+    vectorReal const uy_dt2, vectorReal const uz_dt2, vectorReal const ux_pp, vectorReal const uy_pp,
+    vectorReal const uz_pp, bool fromLevels, vectorReal const gradRho, vectorReal const gradVp, vectorReal const gradVs,
+    int firstElement, int lastElement) const {
+  using Policy = Kokkos::RangePolicy<Kokkos::LaunchBounds<LaunchMaxThreadsPerBlock, LaunchMinBlocksPerSM>>;
+  float const invDt2 = 1.0f / (dt * dt);
+  Kokkos::parallel_for(
+      "Compute TTI Elastic Gradient on Nodes", Policy(firstElement, lastElement),
+      KOKKOS_LAMBDA(const int elementNumber) {
+        if (elementNumber >= mesh.getNumberOfElements()) return;
+
+        int const dim = mesh.getOrder() + 1;
+
+        float localUxFwd[kPointsPerElement] = {0};
+        float localUyFwd[kPointsPerElement] = {0};
+        float localUzFwd[kPointsPerElement] = {0};
+        float localUxAdj[kPointsPerElement] = {0};
+        float localUyAdj[kPointsPerElement] = {0};
+        float localUzAdj[kPointsPerElement] = {0};
+        float localUxDt2[kPointsPerElement] = {0};
+        float localUyDt2[kPointsPerElement] = {0};
+        float localUzDt2[kPointsPerElement] = {0};
+        int localGIdx[kPointsPerElement] = {0};
+
+        for (int i = 0; i < dim; ++i)
+          for (int j = 0; j < dim; ++j)
+            for (int k = 0; k < dim; ++k) {
+              int const gIdx = mesh.globalNodeIndex(elementNumber, i, j, k);
+              int const lIdx = i + j * dim + k * dim * dim;
+              localGIdx[lIdx] = gIdx;
+              localUxFwd[lIdx] = ux_fwd(gIdx);
+              localUyFwd[lIdx] = uy_fwd(gIdx);
+              localUzFwd[lIdx] = uz_fwd(gIdx);
+              localUxAdj[lIdx] = ux_adj(gIdx);
+              localUyAdj[lIdx] = uy_adj(gIdx);
+              localUzAdj[lIdx] = uz_adj(gIdx);
+              if (fromLevels) {
+                localUxDt2[lIdx] = (ux_pp(gIdx) - 2.0f * ux_dt2(gIdx) + ux_adj(gIdx)) * invDt2;
+                localUyDt2[lIdx] = (uy_pp(gIdx) - 2.0f * uy_dt2(gIdx) + uy_adj(gIdx)) * invDt2;
+                localUzDt2[lIdx] = (uz_pp(gIdx) - 2.0f * uz_dt2(gIdx) + uz_adj(gIdx)) * invDt2;
+              } else {
+                localUxDt2[lIdx] = ux_dt2(gIdx);
+                localUyDt2[lIdx] = uy_dt2(gIdx);
+                localUzDt2[lIdx] = uz_dt2(gIdx);
+              }
+            }
+
+        float X[8][3];
+        {
+          auto const elementIndex = mesh.elementIndex(elementNumber);
+          int I = 0;
+          for (int kv = 0; kv < 2; ++kv)
+            for (int jv = 0; jv < 2; ++jv)
+              for (int iv = 0; iv < 2; ++iv) {
+                auto const vertexIndex = mesh.globalVertexIndex(elementIndex, iv, jv, kv);
+                mesh.vertexCoords(vertexIndex, X[I]);
+                ++I;
+              }
+        }
+
+        // Per GLL point (= node, model on nodes): e(adj)^T dC/dm e(fwd) for m = vp, vs.
+        float sVp[kPointsPerElement] = {0};
+        float sVs[kPointsPerElement] = {0};
+
+        INTEGRAL_TYPE::computeStiffNessTermwithJac(
+            X,
+            [&](int qa, int qb, int qc, float const(&J)[3][3]) {
+              float grad_fwd[3][3] = {{0}};
+              float grad_adj[3][3] = {{0}};
+              computeDisplacementGradient(qa, qb, qc, J, localUxFwd, localUyFwd, localUzFwd, grad_fwd);
+              computeDisplacementGradient(qa, qb, qc, J, localUxAdj, localUyAdj, localUzAdj, grad_adj);
+
+              int const qIdx = qa + qb * dim + qc * dim * dim;
+              int const g = localGIdx[qIdx];
+
+              float const ef[6] = {grad_fwd[0][0],
+                                   grad_fwd[1][1],
+                                   grad_fwd[2][2],
+                                   grad_fwd[1][2] + grad_fwd[2][1],
+                                   grad_fwd[0][2] + grad_fwd[2][0],
+                                   grad_fwd[0][1] + grad_fwd[1][0]};
+              float const ea[6] = {grad_adj[0][0],
+                                   grad_adj[1][1],
+                                   grad_adj[2][2],
+                                   grad_adj[1][2] + grad_adj[2][1],
+                                   grad_adj[0][2] + grad_adj[2][0],
+                                   grad_adj[0][1] + grad_adj[1][0]};
+              float s[3];
+              // Same node parameters and angle accessors as the solver's TTI tensor.
+              computeTtiStrainSensitivities<float>(mesh.getModelVpOnNodes(g), mesh.getModelVsOnNodes(g),
+                                                   mesh.getModelRhoOnNodes(g), mesh.getModelDeltaOnNodes(g),
+                                                   mesh.getModelEpsilonOnNodes(g), mesh.getModelGammaOnNodes(g),
+                                                   mesh.getModelThetaOnNodes(g), mesh.getModelPhiOnNodes(g), ea, ef, s);
+              sVp[qIdx] = s[0];
+              sVs[qIdx] = s[1];
+            },
+            [&](int, int, float, const int, const int) {});
+
+        INTEGRAL_TYPE::computeMassTerm(X, [&](const int q, const real_t wdetJ) {
+          float const dot =
+              localUxDt2[q] * localUxFwd[q] + localUyDt2[q] * localUyFwd[q] + localUzDt2[q] * localUzFwd[q];
+          ATOMICADD(gradRho(localGIdx[q]), dot * wdetJ);
+          ATOMICADD(gradVp(localGIdx[q]), sVp[q] * wdetJ);
+          ATOMICADD(gradVs(localGIdx[q]), sVs[q] * wdetJ);
         });
       });
 }
