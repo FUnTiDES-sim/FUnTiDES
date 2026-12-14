@@ -38,35 +38,17 @@ namespace test {
 // ======================================================================
 // Fixture
 // ======================================================================
-struct AcousticSolverOrderParam {
-  int order;
-};
-
-class SemSolverAcousticTest : public ::testing::TestWithParam<AcousticSolverOrderParam> {
+class SemSolverAcousticTest : public ::testing::TestWithParam<int> {
  protected:
   void SetUp() override {
-    int order = GetParam().order;
-    SKIP_IF_ORDER_NOT_COMPILED(order);
+    int order = GetParam();
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
 
-    switch (order) {
-      case 1: {
-        model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, false, false);
-        mesh_ = b.getModel(false);
-        break;
-      }
-      case 2: {
-        model::CartesianStructBuilder<float, int, 2> b(EX, LX, EY, LY, EZ, LZ, false, false);
-        mesh_ = b.getModel(false);
-        break;
-      }
-      default: {
-        model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, false, false);
-        mesh_ = b.getModel(false);
-        break;
-      }
-    }
+    test_utils::withCompiledOrder(order, [&](auto o) {
+      model::CartesianStructBuilder<float, int, decltype(o)::kOrder> b(EX, LX, EY, LY, EZ, LZ, false, false);
+      mesh_ = b.getModel(false);
+    });
 
     solver_ = solver_factory::createSolver(
         utils::enums::methodType::kSem, utils::enums::implemType::kMakutu, utils::enums::meshType::kStruct,
@@ -107,8 +89,7 @@ class SemSolverAcousticTest : public ::testing::TestWithParam<AcousticSolverOrde
   arrayReal rhsWeights_;
 };
 
-INSTANTIATE_TEST_SUITE_P(AcousticOrders, SemSolverAcousticTest,
-                         ::testing::Values(AcousticSolverOrderParam{1}, AcousticSolverOrderParam{2}));
+INSTANTIATE_TEST_SUITE_P(AcousticOrders, SemSolverAcousticTest, ::testing::ValuesIn(test_utils::kCompiledOrders));
 
 // ======================================================================
 // computeFEInit
@@ -282,18 +263,18 @@ TEST_P(SemSolverAcousticTest, OutputSolutionValuesDoesNotCrash) {
 class SemSolverAcousticOnNodesTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    SKIP_IF_ORDER_NOT_COMPILED(1);
+    constexpr int kOrder = test_utils::kMinCompiledOrder;
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
-    model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, true, false);
+    model::CartesianStructBuilder<float, int, kOrder> b(EX, LX, EY, LY, EZ, LZ, true, false);
     mesh_ = b.getModel(false);
     solver_ = solver_factory::createSolver(utils::enums::methodType::kSem, utils::enums::implemType::kMakutu,
                                            utils::enums::meshType::kStruct, utils::enums::modelLocationType::kOnNodes,
-                                           utils::enums::physicType::kAcoustic, 1);
+                                           utils::enums::physicType::kAcoustic, kOrder);
     solver_->setAnisotropyType(model::AnisotropyType::kIso);
     solver_->computeFEInit(*mesh_, {0.0f, 0.0f, 0.0f}, false, 0.0f);
     numNodes_ = mesh_->getNumberOfNodes();
-    constexpr int npp = 8;
+    constexpr int npp = (kOrder + 1) * (kOrder + 1) * (kOrder + 1);
     pPrev_ = allocateVector<vectorReal>(numNodes_, "pPrev_n");
     pCurr_ = allocateVector<vectorReal>(numNodes_, "pCurr_n");
     Kokkos::deep_copy(pPrev_, 0.0f);
@@ -349,19 +330,18 @@ TEST_F(SemSolverAcousticOnNodesTest, MassMatrixAllPositive) {
 class SemSolverAcousticSpongeTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    SKIP_IF_ORDER_NOT_COMPILED(1);
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
-    model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, false, false);
+    model::CartesianStructBuilder<float, int, kOrder> b(EX, LX, EY, LY, EZ, LZ, false, false);
     mesh_ = b.getModel(false);
     solver_ = solver_factory::createSolver(
         utils::enums::methodType::kSem, utils::enums::implemType::kMakutu, utils::enums::meshType::kStruct,
-        utils::enums::modelLocationType::kOnElements, utils::enums::physicType::kAcoustic, 1);
+        utils::enums::modelLocationType::kOnElements, utils::enums::physicType::kAcoustic, kOrder);
     solver_->setAnisotropyType(model::AnisotropyType::kIso);
     solver_->computeFEInit(*mesh_, {50.0f, 0.0f, 0.0f}, false, 10.0f);
     solver_->initSpongeValues();
     numNodes_ = mesh_->getNumberOfNodes();
-    constexpr int npp = 8;
+    constexpr int npp = (kOrder + 1) * (kOrder + 1) * (kOrder + 1);
     pPrev_ = allocateVector<vectorReal>(numNodes_, "pPrev_s");
     pCurr_ = allocateVector<vectorReal>(numNodes_, "pCurr_s");
     Kokkos::deep_copy(pPrev_, 0.0f);
@@ -376,6 +356,7 @@ class SemSolverAcousticSpongeTest : public ::testing::Test {
   }
 
   static constexpr int kNumSteps = 10;
+  static constexpr int kOrder = test_utils::kMinCompiledOrder;
   static constexpr float kDt = 0.001f;
 
   std::shared_ptr<model::ModelApi<float, int>> mesh_;
@@ -400,11 +381,11 @@ TEST_F(SemSolverAcousticSpongeTest, ComputeOneStepWithSpongeProducesFiniteValues
 }
 
 TEST_F(SemSolverAcousticSpongeTest, SpongeWithSurfaceFlagDoesNotCrash) {
-  model::CartesianStructBuilder<float, int, 1> b(2, 200.0f, 2, 200.0f, 2, 200.0f, false, false);
+  model::CartesianStructBuilder<float, int, kOrder> b(2, 200.0f, 2, 200.0f, 2, 200.0f, false, false);
   auto mesh2 = b.getModel(false);
   auto solver2 = solver_factory::createSolver(
       utils::enums::methodType::kSem, utils::enums::implemType::kMakutu, utils::enums::meshType::kStruct,
-      utils::enums::modelLocationType::kOnElements, utils::enums::physicType::kAcoustic, 1);
+      utils::enums::modelLocationType::kOnElements, utils::enums::physicType::kAcoustic, kOrder);
   solver2->setAnisotropyType(model::AnisotropyType::kIso);
   solver2->computeFEInit(*mesh2, {50.0f, 0.0f, 0.0f}, true, 10.0f);
   EXPECT_NO_THROW(solver2->initSpongeValues());
@@ -418,14 +399,14 @@ TEST_F(SemSolverAcousticSpongeTest, SpongeWithSurfaceFlagDoesNotCrash) {
 class SemSolverAcousticAttenuationTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    SKIP_IF_ORDER_NOT_COMPILED(1);
+    constexpr int kOrder = test_utils::kMinCompiledOrder;
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
-    model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, false, false);
+    model::CartesianStructBuilder<float, int, kOrder> b(EX, LX, EY, LY, EZ, LZ, false, false);
     mesh_ = b.getModel(false);
     solver_ = solver_factory::createSolver(
         utils::enums::methodType::kSem, utils::enums::implemType::kMakutu, utils::enums::meshType::kStruct,
-        utils::enums::modelLocationType::kOnElements, utils::enums::physicType::kAcoustic, 1);
+        utils::enums::modelLocationType::kOnElements, utils::enums::physicType::kAcoustic, kOrder);
     solver_->setAnisotropyType(model::AnisotropyType::kIso);
 
     auto ref = allocateVector<vectorReal>(2, "att_ref_ac");
@@ -436,7 +417,7 @@ class SemSolverAcousticAttenuationTest : public ::testing::Test {
     solver_->computeFEInit(*mesh_, {0.0f, 0.0f, 0.0f}, false, 0.0f);
 
     numNodes_ = mesh_->getNumberOfNodes();
-    constexpr int npp = 8;
+    constexpr int npp = (kOrder + 1) * (kOrder + 1) * (kOrder + 1);
     pPrev_ = allocateVector<vectorReal>(numNodes_, "pPrev_att");
     pCurr_ = allocateVector<vectorReal>(numNodes_, "pCurr_att");
     Kokkos::deep_copy(pPrev_, 0.0f);

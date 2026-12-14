@@ -20,12 +20,14 @@ target_include_directories(fun_solver PUBLIC
     $<INSTALL_INTERFACE:include/funtides/solver>
 )
 
-if(COMPILE_SEM)
-  target_compile_definitions(fun_solver PUBLIC COMPILE_SEM)
-endif()
+foreach(_method SEM DG DG_SEM DG_PADAPTIVE)
+  if(COMPILE_${_method})
+    target_compile_definitions(fun_solver PUBLIC COMPILE_${_method})
+  endif()
+endforeach()
 
-# Physics selection: guards the per-physics parts of the factory, and the
-# SEM instantiations in sem/<physics>.
+# Physics selection: guards the per-physics parts of the factory and of the
+# bindings. The SEM instantiations are selected in sem/CMakeLists.txt.
 foreach(_physics ACOUSTIC ELASTIC ACOUSTOELASTIC)
   if(COMPILE_${_physics})
     target_compile_definitions(fun_solver PUBLIC COMPILE_${_physics})

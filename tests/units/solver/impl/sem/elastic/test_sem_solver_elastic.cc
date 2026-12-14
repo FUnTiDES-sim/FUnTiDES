@@ -37,35 +37,17 @@ namespace test {
 // ======================================================================
 // Fixture
 // ======================================================================
-struct ElasticSolverOrderParam {
-  int order;
-};
-
-class SemSolverElasticTest : public ::testing::TestWithParam<ElasticSolverOrderParam> {
+class SemSolverElasticTest : public ::testing::TestWithParam<int> {
  protected:
   void SetUp() override {
-    int order = GetParam().order;
-    SKIP_IF_ORDER_NOT_COMPILED(order);
+    int order = GetParam();
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
 
-    switch (order) {
-      case 1: {
-        model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, false, true);
-        mesh_ = b.getModel(false);
-        break;
-      }
-      case 2: {
-        model::CartesianStructBuilder<float, int, 2> b(EX, LX, EY, LY, EZ, LZ, false, true);
-        mesh_ = b.getModel(false);
-        break;
-      }
-      default: {
-        model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, false, true);
-        mesh_ = b.getModel(false);
-        break;
-      }
-    }
+    test_utils::withCompiledOrder(order, [&](auto o) {
+      model::CartesianStructBuilder<float, int, decltype(o)::kOrder> b(EX, LX, EY, LY, EZ, LZ, false, true);
+      mesh_ = b.getModel(false);
+    });
 
     solver_ = solver_factory::createSolver(
         utils::enums::methodType::kSem, utils::enums::implemType::kMakutu, utils::enums::meshType::kStruct,
@@ -122,8 +104,7 @@ class SemSolverElasticTest : public ::testing::TestWithParam<ElasticSolverOrderP
   arrayReal rhsWeights_;
 };
 
-INSTANTIATE_TEST_SUITE_P(ElasticOrders, SemSolverElasticTest,
-                         ::testing::Values(ElasticSolverOrderParam{1}, ElasticSolverOrderParam{2}));
+INSTANTIATE_TEST_SUITE_P(ElasticOrders, SemSolverElasticTest, ::testing::ValuesIn(test_utils::kCompiledOrders));
 
 // ======================================================================
 // computeFEInit
@@ -310,26 +291,17 @@ TEST_P(SemSolverElasticTest, OutputSolutionValuesDoesNotCrash) {
 // ======================================================================
 // VTI anisotropy — exercises computeElementContributions_Vti
 // ======================================================================
-class SemSolverElasticVtiTest : public ::testing::TestWithParam<ElasticSolverOrderParam> {
+class SemSolverElasticVtiTest : public ::testing::TestWithParam<int> {
  protected:
   void SetUp() override {
-    int order = GetParam().order;
-    SKIP_IF_ORDER_NOT_COMPILED(order);
+    int order = GetParam();
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
 
-    switch (order) {
-      case 2: {
-        model::CartesianStructBuilder<float, int, 2> b(EX, LX, EY, LY, EZ, LZ, false, true);
-        mesh_ = b.getModel(false);
-        break;
-      }
-      default: {
-        model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, false, true);
-        mesh_ = b.getModel(false);
-        break;
-      }
-    }
+    test_utils::withCompiledOrder(order, [&](auto o) {
+      model::CartesianStructBuilder<float, int, decltype(o)::kOrder> b(EX, LX, EY, LY, EZ, LZ, false, true);
+      mesh_ = b.getModel(false);
+    });
     mesh_->initElasticityTensors(model::AnisotropyType::kVTI);
 
     solver_ = solver_factory::createSolver(
@@ -379,8 +351,7 @@ class SemSolverElasticVtiTest : public ::testing::TestWithParam<ElasticSolverOrd
   arrayReal rhsWeights_;
 };
 
-INSTANTIATE_TEST_SUITE_P(ElasticVtiOrders, SemSolverElasticVtiTest,
-                         ::testing::Values(ElasticSolverOrderParam{1}, ElasticSolverOrderParam{2}));
+INSTANTIATE_TEST_SUITE_P(ElasticVtiOrders, SemSolverElasticVtiTest, ::testing::ValuesIn(test_utils::kCompiledOrders));
 
 TEST_P(SemSolverElasticVtiTest, ComputeOneStepDoesNotCrash) {
   WavefieldElastic wf(uxPrev_, uxCurr_, uyPrev_, uyCurr_, uzPrev_, uzCurr_);
@@ -414,26 +385,17 @@ TEST_P(SemSolverElasticVtiTest, MassMatrixNonZero) {
 // ======================================================================
 // TTI anisotropy — exercises computeElementContributions_Tti
 // ======================================================================
-class SemSolverElasticTtiTest : public ::testing::TestWithParam<ElasticSolverOrderParam> {
+class SemSolverElasticTtiTest : public ::testing::TestWithParam<int> {
  protected:
   void SetUp() override {
-    int order = GetParam().order;
-    SKIP_IF_ORDER_NOT_COMPILED(order);
+    int order = GetParam();
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
 
-    switch (order) {
-      case 2: {
-        model::CartesianStructBuilder<float, int, 2> b(EX, LX, EY, LY, EZ, LZ, false, true);
-        mesh_ = b.getModel(false);
-        break;
-      }
-      default: {
-        model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, false, true);
-        mesh_ = b.getModel(false);
-        break;
-      }
-    }
+    test_utils::withCompiledOrder(order, [&](auto o) {
+      model::CartesianStructBuilder<float, int, decltype(o)::kOrder> b(EX, LX, EY, LY, EZ, LZ, false, true);
+      mesh_ = b.getModel(false);
+    });
     mesh_->initElasticityTensors(model::AnisotropyType::kTTI);
 
     solver_ = solver_factory::createSolver(
@@ -483,8 +445,7 @@ class SemSolverElasticTtiTest : public ::testing::TestWithParam<ElasticSolverOrd
   arrayReal rhsWeights_;
 };
 
-INSTANTIATE_TEST_SUITE_P(ElasticTtiOrders, SemSolverElasticTtiTest,
-                         ::testing::Values(ElasticSolverOrderParam{1}, ElasticSolverOrderParam{2}));
+INSTANTIATE_TEST_SUITE_P(ElasticTtiOrders, SemSolverElasticTtiTest, ::testing::ValuesIn(test_utils::kCompiledOrders));
 
 TEST_P(SemSolverElasticTtiTest, ComputeOneStepDoesNotCrash) {
   WavefieldElastic wf(uxPrev_, uxCurr_, uyPrev_, uyCurr_, uzPrev_, uzCurr_);
@@ -528,18 +489,18 @@ TEST_P(SemSolverElasticTtiTest, ComputeForcesDoesNotCrash) {
 class SemSolverElasticOnNodesTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    SKIP_IF_ORDER_NOT_COMPILED(1);
+    constexpr int kOrder = test_utils::kMinCompiledOrder;
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
-    model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, true, true);
+    model::CartesianStructBuilder<float, int, kOrder> b(EX, LX, EY, LY, EZ, LZ, true, true);
     mesh_ = b.getModel(false);
     solver_ = solver_factory::createSolver(utils::enums::methodType::kSem, utils::enums::implemType::kMakutu,
                                            utils::enums::meshType::kStruct, utils::enums::modelLocationType::kOnNodes,
-                                           utils::enums::physicType::kElastic, 1);
+                                           utils::enums::physicType::kElastic, kOrder);
     solver_->setAnisotropyType(model::AnisotropyType::kIso);
     solver_->computeFEInit(*mesh_, {0.0f, 0.0f, 0.0f}, false, 0.0f);
     numNodes_ = mesh_->getNumberOfNodes();
-    constexpr int npp = 8;
+    constexpr int npp = (kOrder + 1) * (kOrder + 1) * (kOrder + 1);
     uxPrev_ = allocateVector<vectorReal>(numNodes_, "ux_p_n");
     uxCurr_ = allocateVector<vectorReal>(numNodes_, "ux_c_n");
     uyPrev_ = allocateVector<vectorReal>(numNodes_, "uy_p_n");
@@ -609,19 +570,19 @@ TEST_F(SemSolverElasticOnNodesTest, MassMatrixAllPositive) {
 class SemSolverElasticSpongeTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    SKIP_IF_ORDER_NOT_COMPILED(1);
+    constexpr int kOrder = test_utils::kMinCompiledOrder;
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
-    model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, false, true);
+    model::CartesianStructBuilder<float, int, kOrder> b(EX, LX, EY, LY, EZ, LZ, false, true);
     mesh_ = b.getModel(false);
     solver_ = solver_factory::createSolver(
         utils::enums::methodType::kSem, utils::enums::implemType::kMakutu, utils::enums::meshType::kStruct,
-        utils::enums::modelLocationType::kOnElements, utils::enums::physicType::kElastic, 1);
+        utils::enums::modelLocationType::kOnElements, utils::enums::physicType::kElastic, kOrder);
     solver_->setAnisotropyType(model::AnisotropyType::kIso);
     solver_->computeFEInit(*mesh_, {50.0f, 0.0f, 0.0f}, false, 10.0f);
     solver_->initSpongeValues();
     numNodes_ = mesh_->getNumberOfNodes();
-    constexpr int npp = 8;
+    constexpr int npp = (kOrder + 1) * (kOrder + 1) * (kOrder + 1);
     uxPrev_ = allocateVector<vectorReal>(numNodes_, "ux_p_s");
     uxCurr_ = allocateVector<vectorReal>(numNodes_, "ux_c_s");
     uyPrev_ = allocateVector<vectorReal>(numNodes_, "uy_p_s");
@@ -704,14 +665,14 @@ TEST_P(SemSolverElasticTest, ComputeOneStepDistributedThrows) {
 class SemSolverElasticAttenuationTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    SKIP_IF_ORDER_NOT_COMPILED(1);
+    constexpr int kOrder = test_utils::kMinCompiledOrder;
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
-    model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, false, true);
+    model::CartesianStructBuilder<float, int, kOrder> b(EX, LX, EY, LY, EZ, LZ, false, true);
     mesh_ = b.getModel(false);
     solver_ = solver_factory::createSolver(
         utils::enums::methodType::kSem, utils::enums::implemType::kMakutu, utils::enums::meshType::kStruct,
-        utils::enums::modelLocationType::kOnElements, utils::enums::physicType::kElastic, 1);
+        utils::enums::modelLocationType::kOnElements, utils::enums::physicType::kElastic, kOrder);
     solver_->setAnisotropyType(model::AnisotropyType::kIso);
 
     auto ref = allocateVector<vectorReal>(2, "att_ref_el");
@@ -722,7 +683,7 @@ class SemSolverElasticAttenuationTest : public ::testing::Test {
     solver_->computeFEInit(*mesh_, {0.0f, 0.0f, 0.0f}, false, 0.0f);
 
     numNodes_ = mesh_->getNumberOfNodes();
-    constexpr int npp = 8;
+    constexpr int npp = (kOrder + 1) * (kOrder + 1) * (kOrder + 1);
     uxPrev_ = allocateVector<vectorReal>(numNodes_, "ux_p_att");
     uxCurr_ = allocateVector<vectorReal>(numNodes_, "ux_c_att");
     uyPrev_ = allocateVector<vectorReal>(numNodes_, "uy_p_att");
@@ -795,15 +756,15 @@ TEST_F(SemSolverElasticAttenuationTest, ResetGlobalVectorsZerosAttenuationWorkVe
 class SemSolverElasticAttenuationVtiTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    SKIP_IF_ORDER_NOT_COMPILED(1);
+    constexpr int kOrder = test_utils::kMinCompiledOrder;
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
-    model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, false, true);
+    model::CartesianStructBuilder<float, int, kOrder> b(EX, LX, EY, LY, EZ, LZ, false, true);
     mesh_ = b.getModel(false);
     mesh_->initElasticityTensors(model::AnisotropyType::kVTI);
     solver_ = solver_factory::createSolver(
         utils::enums::methodType::kSem, utils::enums::implemType::kMakutu, utils::enums::meshType::kStruct,
-        utils::enums::modelLocationType::kOnElements, utils::enums::physicType::kElastic, 1);
+        utils::enums::modelLocationType::kOnElements, utils::enums::physicType::kElastic, kOrder);
     solver_->setAnisotropyType(model::AnisotropyType::kVTI);
 
     auto ref = allocateVector<vectorReal>(2, "att_ref_vti");
@@ -814,7 +775,7 @@ class SemSolverElasticAttenuationVtiTest : public ::testing::Test {
     solver_->computeFEInit(*mesh_, {0.0f, 0.0f, 0.0f}, false, 0.0f);
 
     numNodes_ = mesh_->getNumberOfNodes();
-    constexpr int npp = 8;
+    constexpr int npp = (kOrder + 1) * (kOrder + 1) * (kOrder + 1);
     uxPrev_ = allocateVector<vectorReal>(numNodes_, "ux_p_vatt");
     uxCurr_ = allocateVector<vectorReal>(numNodes_, "ux_c_vatt");
     uyPrev_ = allocateVector<vectorReal>(numNodes_, "uy_p_vatt");
@@ -859,20 +820,20 @@ class SemSolverElasticAttenuationVtiTest : public ::testing::Test {
 class SemSolverElasticTtiOnNodesTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    SKIP_IF_ORDER_NOT_COMPILED(1);
+    constexpr int kOrder = test_utils::kMinCompiledOrder;
     constexpr int EX = 2, EY = 2, EZ = 2;
     constexpr float LX = 200.0f, LY = 200.0f, LZ = 200.0f;
-    model::CartesianStructBuilder<float, int, 1> b(EX, LX, EY, LY, EZ, LZ, true, true);
+    model::CartesianStructBuilder<float, int, kOrder> b(EX, LX, EY, LY, EZ, LZ, true, true);
     mesh_ = b.getModel(false);
     mesh_->initElasticityTensors(model::AnisotropyType::kTTI);
     solver_ = solver_factory::createSolver(utils::enums::methodType::kSem, utils::enums::implemType::kMakutu,
                                            utils::enums::meshType::kStruct, utils::enums::modelLocationType::kOnNodes,
-                                           utils::enums::physicType::kElastic, 1);
+                                           utils::enums::physicType::kElastic, kOrder);
     solver_->setAnisotropyType(model::AnisotropyType::kTTI);
     solver_->computeFEInit(*mesh_, {0.0f, 0.0f, 0.0f}, false, 0.0f);
 
     numNodes_ = mesh_->getNumberOfNodes();
-    constexpr int npp = 8;
+    constexpr int npp = (kOrder + 1) * (kOrder + 1) * (kOrder + 1);
     uxPrev_ = allocateVector<vectorReal>(numNodes_, "ux_p_tni");
     uxCurr_ = allocateVector<vectorReal>(numNodes_, "ux_c_tni");
     uyPrev_ = allocateVector<vectorReal>(numNodes_, "uy_p_tni");

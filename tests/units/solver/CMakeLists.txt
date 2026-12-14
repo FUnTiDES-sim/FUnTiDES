@@ -23,15 +23,23 @@ if(COMPILE_SEM)
   )
   if(COMPILE_ACOUSTIC AND COMPILE_ELASTIC)
     list(APPEND SOLVER_TEST_SOURCES impl/sem/common/test_attenuation.cc)
+    # Order-specific attenuation tests, built only when that order is compiled.
+    foreach(_order 2 3)
+      if(_order IN_LIST TARGET_SOLVER_ORDER_LIST)
+        list(APPEND SOLVER_TEST_SOURCES impl/sem/common/test_attenuation_order${_order}.cc)
+      endif()
+    endforeach()
   endif()
   if(COMPILE_ACOUSTIC)
     list(APPEND SOLVER_TEST_SOURCES
+      impl/common/test_solver_factory_acoustic.cc
       impl/sem/acoustic/test_wavefield_acoustic.cc
       impl/sem/acoustic/test_sem_solver_acoustic.cc
     )
   endif()
   if(COMPILE_ELASTIC)
     list(APPEND SOLVER_TEST_SOURCES
+      impl/common/test_solver_factory_elastic.cc
       impl/sem/elastic/test_wavefield_elastic.cc
       impl/sem/elastic/test_sem_solver_elastic.cc
       impl/sem/elastic/test_elastic_flux_symmetry.cc
@@ -40,8 +48,26 @@ if(COMPILE_SEM)
   endif()
   if(COMPILE_ACOUSTOELASTIC)
     list(APPEND SOLVER_TEST_SOURCES
+      impl/common/test_solver_factory_acoustoelastic.cc
       impl/sem/acoustoelastic/test_wavefield_acoustoelastic.cc
       impl/sem/acoustoelastic/test_sem_solver_acoustoelastic.cc
+    )
+  endif()
+
+  # Physics left out of the build must be rejected by the factory: the test
+  # receives their enumerators through FUNTIDES_TEST_MISSING_PHYSICS.
+  set(_missing_physics "")
+  foreach(_physics Acoustic Elastic AcoustoElastic)
+    string(TOUPPER ${_physics} _option)
+    if(NOT COMPILE_${_option})
+      list(APPEND _missing_physics "utils::enums::physicType::k${_physics}")
+    endif()
+  endforeach()
+  if(_missing_physics)
+    string(JOIN "," _missing_physics_str ${_missing_physics})
+    list(APPEND SOLVER_TEST_SOURCES impl/common/test_solver_factory_not_compiled.cc)
+    set_source_files_properties(impl/common/test_solver_factory_not_compiled.cc PROPERTIES
+      COMPILE_DEFINITIONS "FUNTIDES_TEST_MISSING_PHYSICS=${_missing_physics_str}"
     )
   endif()
 endif()
@@ -94,7 +120,7 @@ set_tests_properties(solver_tests_zdeformed_team PROPERTIES
 # discretization tests) is what actually exercises order > 1.
 # ============================================================================
 if(COMPILE_DG)
-  foreach(ORDER RANGE 1 ${TARGET_SOLVER_ACOUSTIC_ORDER})
+  foreach(ORDER IN LISTS TARGET_SOLVER_ORDER_LIST)
     set(_gen_file "${CMAKE_CURRENT_BINARY_DIR}/test_dg_solver_acoustic_Q${ORDER}.cpp")
 
     configure_file(

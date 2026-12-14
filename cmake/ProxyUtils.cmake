@@ -33,7 +33,7 @@ function(print_configuration_summary)
   message(STATUS "")
 
   message(STATUS "Order generation:")
-  message(STATUS "  SEM Solvers:          ${MAX_SOLVER_ORDER}")
+  message(STATUS "  Solver orders:        ${TARGET_SOLVER_ORDER_LIST}")
   message(STATUS "  Gradient:             ${MAX_DIFFERENTIATOR_ORDER}")
   message(STATUS "")
 

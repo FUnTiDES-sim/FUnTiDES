@@ -46,6 +46,13 @@ set(IMPL_LIMIT_SOLVER_ACOUSTIC_ORDER 9)
 set(IMPL_LIMIT_SOLVER_ELASTIC_ORDER 9)
 set(IMPL_LIMIT_SOLVER_ELASTOACOUSTIC_ORDER 9)
 
+# Maximum orders are single integers; a list of orders goes in SOLVER_ORDER_LIST.
+foreach(_max_var MAX_SOLVER_ORDER MAX_SOLVER_ACOUSTIC_ORDER MAX_SOLVER_ELASTIC_ORDER MAX_SOLVER_ELASTOACOUSTIC_ORDER)
+    if(DEFINED ${_max_var} AND NOT "${${_max_var}}" MATCHES "^[0-9]+$")
+        message(FATAL_ERROR "${_max_var} must be a single integer (got '${${_max_var}}'); use SOLVER_ORDER_LIST for a list of orders.")
+    endif()
+endforeach()
+
 # Set Safe Defaults
 set(TARGET_SOLVER_ACOUSTIC_ORDER ${IMPL_LIMIT_SOLVER_ACOUSTIC_ORDER})
 set(TARGET_SOLVER_ELASTIC_ORDER ${IMPL_LIMIT_SOLVER_ELASTIC_ORDER})
@@ -117,7 +124,7 @@ else()
 endif()
 list(LENGTH TARGET_SOLVER_ORDER_LIST _solver_order_list_length)
 if(COMPILE_DG_PADAPTIVE AND _solver_order_list_length LESS 2)
-    message(WARNING "p-adaptive DG solver requires at least two compiled orders (current: 3); it will not be compiled.")
+    message(WARNING "p-adaptive DG solver requires at least two compiled orders (current: ${TARGET_SOLVER_ORDER_LIST}); it will not be compiled.")
     set(COMPILE_DG_PADAPTIVE OFF)
 endif()
 message(STATUS "Solver order list: ${TARGET_SOLVER_ORDER_LIST}")

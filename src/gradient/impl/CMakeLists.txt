@@ -14,9 +14,19 @@ foreach(_physics ACOUSTIC ELASTIC)
   endif()
 endforeach()
 
+# Physics directories are always added: the factory and the bindings include
+# every physics header. Only their explicit instantiations depend on
+# COMPILE_<PHYSICS>.
 add_subdirectory(acoustic)
 add_subdirectory(common)
 add_subdirectory(elastic)
+
+if(COMPILE_ACOUSTIC)
+  add_subdirectory(acoustic/src/makutu)
+endif()
+if(COMPILE_ELASTIC)
+  add_subdirectory(elastic/src/makutu)
+endif()
 
 set(INV_LIBS fun_discretization fun_core fun_model fun_gradient_api)
 

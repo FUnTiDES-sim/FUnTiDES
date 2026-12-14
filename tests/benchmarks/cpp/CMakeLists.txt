@@ -1,3 +1,10 @@
+# Body of BENCHMARK_FOR_ALL_ORDERS: one instantiation per compiled solver order.
+set(BENCH_FOR_ALL_ORDERS_BODY "")
+foreach(_order IN LISTS TARGET_SOLVER_ORDER_LIST)
+  string(APPEND BENCH_FOR_ALL_ORDERS_BODY
+    " BENCHMARK_TEMPLATE_INSTANTIATE_F(FIXTURE, NAME, TYPE<${_order}>) CONFIG;")
+endforeach()
+
 configure_file(
   ${CMAKE_CURRENT_SOURCE_DIR}/include/bench_config.h.in
   ${CMAKE_CURRENT_BINARY_DIR}/include/bench_config.h

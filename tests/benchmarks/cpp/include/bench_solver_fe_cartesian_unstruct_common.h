@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "bench_macros.h"
+#include "bench_config.h"
 #include "cartesian_unstruct_builder.h"
 #include "data_type.h"
 #include "model.h"

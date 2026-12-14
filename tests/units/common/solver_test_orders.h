@@ -36,21 +36,22 @@ inline constexpr int kNumCompiledOrders = sizeof(kCompiledOrders) / sizeof(kComp
 /// Lowest compiled solver order, for tests that run at a single order.
 inline constexpr int kMinCompiledOrder = std::min({FUNTIDES_SOLVER_ORDERS});
 
-/// True when solvers are compiled for @p order.
-constexpr bool isOrderCompiled(int order) {
-  for (int compiled : kCompiledOrders)
-    if (compiled == order) return true;
-  return false;
-}
-
 /// Lowest compiled (ORDER_MIN, ORDER_MAX) pair, for p-adaptive tests; only meaningful with at least two orders.
 inline constexpr int kPAdaptiveOrderMin = kCompiledOrders[0];
 inline constexpr int kPAdaptiveOrderMax = (kNumCompiledOrders > 1) ? kCompiledOrders[1] : kCompiledOrders[0];
 
-}  // namespace test_utils
+/// Calls @p f with OrderWrapper<ORDER>{} for the order in ORDERS equal to @p order (no-op otherwise).
+template <int... ORDERS, typename F>
+void withOrderIn(int order, F& f) {
+  ((order == ORDERS ? (f(OrderWrapper<ORDERS>{}), true) : false) || ...);
+}
 
-/// Skips the current test (from a test body or a fixture SetUp) when solvers are not compiled for @p order.
-#define SKIP_IF_ORDER_NOT_COMPILED(order) \
-  if (!test_utils::isOrderCompiled(order)) GTEST_SKIP() << "order " << (order) << " not compiled in this build"
+/// withOrderIn() over the compiled solver orders.
+template <typename F>
+void withCompiledOrder(int order, F&& f) {
+  withOrderIn<FUNTIDES_SOLVER_ORDERS>(order, f);
+}
+
+}  // namespace test_utils
 
 #endif  // FUNTIDES_TESTS_UNITS_COMMON_SOLVER_TEST_ORDERS_H_
