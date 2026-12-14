@@ -10,6 +10,7 @@
 #include "device_view_access.h"
 #include "model_struct.h"
 #include "sem_solver_acoustoelastic.h"
+#include "solver_test_orders.h"
 
 #ifdef COMPILE_SEM
 
@@ -22,18 +23,7 @@ using test_utils::getAt;
 using test_utils::setAt;
 using test_utils::toHost;
 
-// =============================================================================
-// Order wrappers
-// =============================================================================
-
-struct Order1 {
-  static constexpr int kOrder = 1;
-};
-struct Order2 {
-  static constexpr int kOrder = 2;
-};
-
-using AEOrderTypes = ::testing::Types<Order1, Order2>;
+using AEOrderTypes = test_utils::CompiledOrderTypes;
 
 // =============================================================================
 // Helper: 1×1×2 bilayer mesh, IS_MODEL_ON_NODES = false.

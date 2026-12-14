@@ -1,8 +1,8 @@
 /**
  * @file test_dgsem_solver_acoustic.cc
- * @brief Integration and kernel tests for DGSEMsolver (acoustic, ORDER=1).
+ * @brief Integration and kernel tests for DGSEMsolver (acoustic, lowest compiled order).
  *
- * The solver is directly instantiated with ModelStruct<float,int,1> so all
+ * The solver is directly instantiated with ModelStruct<float,int,ORDER> so all
  * template specialisations in dg_solver_impl.h are exercised without going
  * through the solver factory. A 2×2×2 element Cartesian mesh (domain 2000³)
  * is built via CartesianStructBuilder; each element is a 1000×1000×1000 cube.
@@ -28,6 +28,7 @@
 #include "dgsem_solver_data.h"
 #include "dgsem_solver_impl.h"
 #include "model_struct.h"
+#include "solver_test_orders.h"
 
 namespace solver {
 namespace test {
@@ -37,11 +38,11 @@ using test_utils::setAt;
 using test_utils::toHost;
 
 // ============================================================
-// Type aliases for ORDER=1 DG-SEM acoustic solver on structured mesh
+// Type aliases for the DG-SEM acoustic solver on structured mesh, at the lowest compiled order
 // ============================================================
 
-static constexpr int kOrder = 1;
-static constexpr int kNDof = (kOrder + 1) * (kOrder + 1) * (kOrder + 1);  // 8
+static constexpr int kOrder = test_utils::kMinCompiledOrder;
+static constexpr int kNDof = (kOrder + 1) * (kOrder + 1) * (kOrder + 1);
 
 using MeshType = model::ModelStruct<float, int, kOrder>;
 using IntType = typename IntegralTypeSelector<kOrder, IntegralType::MAKUTU>::type;
@@ -60,7 +61,7 @@ class DGSEMsolverAcousticTest : public ::testing::Test {
                                                               1000.0f);  // DgSemBoundaryZ
     mesh_ = builder.getModel(false);
     nElem_ = mesh_->getNumberOfElements();  // 8 here
-    nNode_ = mesh_->getNumberOfNodes();     // 27 here
+    nNode_ = mesh_->getNumberOfNodes();
     solver_.computeFEInit(*mesh_, {0.0f, 0.0f, 0.0f}, false, 0.0f);
   }
 
@@ -151,12 +152,13 @@ TEST_F(DGSEMsolverAcousticTest, SetElementTagsOverridesZThreshold) {
 }
 
 TEST_F(DGSEMsolverAcousticTest, ComputeFEInit_IncompatibleMeshThrows) {
-  // A ModelStruct<float,int,2> is a different C++ type from ModelStruct<float,int,1>.
+  // A ModelStruct of another order is a different C++ type from the solver's mesh type.
   // The dynamic_cast in computeFEInit must fail and throw.
-  model::CartesianStructBuilder<float, int, 2> builder2(2, 2000.0f, 2, 2000.0f, 2, 2000.0f, false, false, 0.0, 0.0, 0.0,
-                                                        -1.0, -1.0, -1.0, 0.0, 0.0, 0.0, false,
-                                                        0.0f,      // default parameters from the builder
-                                                        1000.0f);  // DgSemBoundaryZ
+  constexpr int kOtherOrder = (kOrder == 1) ? 2 : 1;
+  model::CartesianStructBuilder<float, int, kOtherOrder> builder2(2, 2000.0f, 2, 2000.0f, 2, 2000.0f, false, false, 0.0,
+                                                                  0.0, 0.0, -1.0, -1.0, -1.0, 0.0, 0.0, 0.0, false,
+                                                                  0.0f,      // default parameters from the builder
+                                                                  1000.0f);  // DgSemBoundaryZ
   auto mesh2 = builder2.getModel(false);
 
   DGSEMSolverT fresh_solver;
@@ -231,7 +233,8 @@ TEST_F(DGSEMsolverAcousticTest, NonzeroSourceSEM_FieldChangesAtSourceElem) {
 
   // rhs_elem(0,d) = -kWavelet * (1/kNDof) < 0
   // Verlet (curr=prev=0): new_prev = -dt^2 * rhs / (M + ...) > 0
-  EXPECT_GT(toHost(data.m_wavefield.getSEMPreviousField(0))(26), 0.0f);
+  // The last global node is the top corner of element 7.
+  EXPECT_GT(toHost(data.m_wavefield.getSEMPreviousField(0))(nNode_ - 1), 0.0f);
 }
 
 TEST_F(DGSEMsolverAcousticTest, NoSourceElements_UnaffectedBySource) {
@@ -246,10 +249,16 @@ TEST_F(DGSEMsolverAcousticTest, NoSourceElements_UnaffectedBySource) {
   auto sem_prev = toHost(data.m_wavefield.getSEMPreviousField(0));
   for (int e = 1; e < nElem_; ++e)
     for (int d = 0; d < kNDof; ++d) EXPECT_FLOAT_EQ(dg_prev(e, d), 0.0f) << "elem=" << e << " dof=" << d;
-  // SEM nodes which are not on the source element interface should have zero field
-  EXPECT_FLOAT_EQ(sem_prev(11), 0.0f) << "node=" << 11;
-  for (int n = 14; n < nNode_; ++n)  // test only SEM Nodes
-    EXPECT_FLOAT_EQ(sem_prev(n), 0.0f) << "node=" << n;
+  // SEM nodes (iz >= kOrder: interface layer and above) that do not touch element 0 should have zero field.
+  // Element 0 spans the global node positions [0, kOrder] along each axis.
+  constexpr int kNodesPerAxis = 2 * kOrder + 1;
+  for (int n = 0; n < nNode_; ++n) {
+    int const ix = n % kNodesPerAxis;
+    int const iy = (n / kNodesPerAxis) % kNodesPerAxis;
+    int const iz = n / (kNodesPerAxis * kNodesPerAxis);
+    bool const touchesElem0 = ix <= kOrder && iy <= kOrder && iz <= kOrder;
+    if (iz >= kOrder && !touchesElem0) EXPECT_FLOAT_EQ(sem_prev(n), 0.0f) << "node=" << n;
+  }
 }
 
 // ============================================================
