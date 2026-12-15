@@ -29,10 +29,19 @@ struct DifferentiatorDataElastic : public Differentiator::DataStruct {
    * @param gradient      Gradient container for elastic parameters
    * @param firstElement  First element to accumulate (default: all)
    * @param lastElement   One past the last element, or -1 for all
+   * @param tti           Anisotropic mode: gradients 1 and 2 become d/dvp and d/dvs of the model's TTI
+   *                      tensor, gradient 0 keeps the kinetic term (see DifferentiatorElastic); model on
+   *                      nodes only
    */
   DifferentiatorDataElastic(const WavefieldViewForwardElastic& fwd, const WavefieldViewBackwardElastic& bwd,
-                            const GradientElastic& gradient, int firstElement = 0, int lastElement = -1)
-      : m_fwd(fwd), m_bwd(bwd), m_gradient(gradient), m_firstElement(firstElement), m_lastElement(lastElement) {}
+                            const GradientElastic& gradient, int firstElement = 0, int lastElement = -1,
+                            bool tti = false)
+      : m_fwd(fwd),
+        m_bwd(bwd),
+        m_gradient(gradient),
+        m_firstElement(firstElement),
+        m_lastElement(lastElement),
+        m_tti(tti) {}
 
   /**
    * @brief Returns the i-th forward wavefield array.
@@ -80,6 +89,7 @@ struct DifferentiatorDataElastic : public Differentiator::DataStruct {
   // interface node is shared, so it cannot be masked node-wise afterwards.
   int m_firstElement;
   int m_lastElement;
+  bool m_tti;
 };
 
 /// Alias of DifferentiatorDataElastic.

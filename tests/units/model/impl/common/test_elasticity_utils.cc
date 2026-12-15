@@ -11,6 +11,8 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <initializer_list>
+#include <utility>
 
 #include "elasticity_utils.h"
 
@@ -234,4 +236,88 @@ TEST(ElasticityUtilsTest, FloatInstantiationAgreesWithDouble) {
   EXPECT_NEAR(c33, expected.c33, tol);
   EXPECT_NEAR(c44, expected.c44, tol);
   EXPECT_NEAR(c66, expected.c66, tol);
+}
+
+// ======================================================================
+// TTI strain-energy sensitivities (used by the elastic gradient)
+// ======================================================================
+
+namespace {
+
+// Two unrelated engineering strains (xx, yy, zz, 2yz, 2xz, 2xy), so no term vanishes by symmetry.
+constexpr double kEa[6] = {0.7, -0.3, 0.45, 0.2, -0.65, 0.35};
+constexpr double kEf[6] = {-0.25, 0.6, 0.15, -0.4, 0.3, 0.55};
+
+double energy(double vp, double vs, double rho, double delta, double epsilon, double gamma, double theta, double phi) {
+  double C[6][6];
+  computeCTensor(vp, vs, rho, delta, epsilon, gamma, theta, phi, C);
+  double e = 0.0;
+  for (int i = 0; i < 6; i++)
+    for (int j = 0; j < 6; j++) e += kEa[i] * C[i][j] * kEf[j];
+  return e;
+}
+
+}  // namespace
+
+TEST(ElasticityUtilsTest, TtiStrainSensitivitiesMatchFiniteDifferences) {
+  const double delta = 0.12, epsilon = 0.2, gamma = 0.08;
+  for (const auto& angles :
+       {std::pair{0.0, 0.0}, std::pair{35.0, 0.0}, std::pair{50.0, 120.0}, std::pair{77.0, -40.0}}) {
+    const double theta = angles.first, phi = angles.second;
+    double s[3];
+    computeTtiStrainSensitivities(kVp, kVs, kRho, delta, epsilon, gamma, theta, phi, kEa, kEf, s);
+
+    const double h[3] = {1.0e-3 * kVp, 1.0e-3 * kVs, 1.0e-3 * kRho};
+    double x[3] = {kVp, kVs, kRho};
+    for (int m = 0; m < 3; m++) {
+      double xp[3] = {x[0], x[1], x[2]}, xm[3] = {x[0], x[1], x[2]};
+      xp[m] += h[m];
+      xm[m] -= h[m];
+      const double fd = (energy(xp[0], xp[1], xp[2], delta, epsilon, gamma, theta, phi) -
+                         energy(xm[0], xm[1], xm[2], delta, epsilon, gamma, theta, phi)) /
+                        (2.0 * h[m]);
+      EXPECT_NEAR(s[m], fd, 1.0e-6 * std::abs(fd) + 1.0e-9)
+          << "parameter " << m << " theta " << theta << " phi " << phi;
+    }
+  }
+}
+
+TEST(ElasticityUtilsTest, TtiStrainSensitivitiesReduceToTheLameChainRule) {
+  // Isotropic medium, any rotation: ea^T C ef = lambda div_a div_f + mu (2 eps_a : eps_f).
+  const double divProd = (kEa[0] + kEa[1] + kEa[2]) * (kEf[0] + kEf[1] + kEf[2]);
+  const double epsProd = 2.0 * (kEa[0] * kEf[0] + kEa[1] * kEf[1] + kEa[2] * kEf[2]) +
+                         (kEa[3] * kEf[3] + kEa[4] * kEf[4] + kEa[5] * kEf[5]);
+  const double dVp = divProd * 2.0 * kRho * kVp;
+  const double dVs = divProd * (-4.0 * kRho * kVs) + epsProd * 2.0 * kRho * kVs;
+  const double dRho = divProd * (kVp * kVp - 2.0 * kVs * kVs) + epsProd * kVs * kVs;
+  for (const auto& angles : {std::pair{0.0, 0.0}, std::pair{63.0, 211.0}}) {
+    double s[3];
+    computeTtiStrainSensitivities(kVp, kVs, kRho, 0.0, 0.0, 0.0, angles.first, angles.second, kEa, kEf, s);
+    EXPECT_NEAR(s[0], dVp, 1.0e-9 * std::abs(dVp));
+    EXPECT_NEAR(s[1], dVs, 1.0e-9 * std::abs(dVs));
+    EXPECT_NEAR(s[2], dRho, 1.0e-9 * std::abs(dRho));
+  }
+}
+
+TEST(ElasticityUtilsTest, TtiRhoSensitivityFollowsFromEulerIdentity) {
+  // C = rho f(vp, vs), f homogeneous of degree 2: dC/drho = (vp dC/dvp + vs dC/dvs) / (2 rho).
+  double s[3];
+  computeTtiStrainSensitivities(kVp, kVs, kRho, 0.12, 0.2, 0.08, 77.0, -40.0, kEa, kEf, s);
+  EXPECT_NEAR(s[2], (kVp * s[0] + kVs * s[1]) / (2.0 * kRho), 1.0e-9 * std::abs(s[2]));
+}
+
+TEST(ElasticityUtilsTest, BondMatrixRefactorKeepsTheTtiTensor) {
+  // computeCTensor now builds M through buildStressBondMatrix(); its tensor must still be M C_VTI M^T.
+  const double delta = 0.12, epsilon = 0.2, gamma = 0.08, theta = 50.0, phi = 120.0;
+  double C[6][6], M[6][6], V[6][6];
+  computeCTensor(kVp, kVs, kRho, delta, epsilon, gamma, theta, phi, C);
+  computeCTensor(kVp, kVs, kRho, delta, epsilon, gamma, 0.0, 0.0, V);
+  buildStressBondMatrix(theta, phi, M);
+  for (int i = 0; i < 6; i++)
+    for (int j = 0; j < 6; j++) {
+      double ref = 0.0;
+      for (int k = 0; k < 6; k++)
+        for (int l = 0; l < 6; l++) ref += M[i][k] * V[k][l] * M[j][l];
+      EXPECT_NEAR(C[i][j], ref, 1.0e-9 * kRho * kVp * kVp);
+    }
 }
