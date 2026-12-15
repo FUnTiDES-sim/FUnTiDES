@@ -243,164 +243,7 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
 }
 
 template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES, physicType PHYSICS>
-template <int kThreadsPerSM>
-void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::launchIsoTeam(const DataType& data) {
-  auto mesh_local = m_mesh;
-  bool const list_on = m_list_mode_;
-  auto list_local = m_elem_list_;
-  int const n_iter = list_on ? m_n_elem_list_ : mesh_local.getNumberOfElements();
-
-  std::array<std::remove_reference_t<decltype(workVectorsGlobal_[0])>, kNumFields> local_workVectorsGlobal;
-  for (int f = 0; f < kNumFields; ++f) {
-    local_workVectorsGlobal[f] = workVectorsGlobal_[f];
-  }
-
-  // avoid extended __host__ __device__ lambda cannot first-capture variable in
-  // constexpr-if context
-  (void)mesh_local;
-  (void)list_on;
-  (void)list_local;
-  (void)n_iter;
-  (void)local_workVectorsGlobal;
-
-  if constexpr (PHYSICS == utils::enums::physicType::kElastic) {
-    using ExecSpace = Kokkos::DefaultExecutionSpace;
-    using ScratchView1D = Kokkos::View<float*, Kokkos::LayoutRight, ExecSpace::scratch_memory_space,
-                                       Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
-    using ScratchViewInt = Kokkos::View<int*, Kokkos::LayoutRight, ExecSpace::scratch_memory_space,
-                                        Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
-
-    constexpr int dim = ORDER + 1;
-
-    // A team owns one element: gather and scatter are spread over its threads,
-    // which makes them coalesced, and the per-element buffers move from
-    // per-thread local memory to shared memory.
-    //
-    // Every team range covers kPointsPerElement, so a larger team only adds
-    // threads that idle at the barriers. Round up to a whole warp so no partial
-    // warp idles where kPointsPerElement is not a multiple of 32, then clamp to
-    // what the backend can actually provide: a host backend caps the team size
-    // at its thread count, and asking for more aborts at launch. A
-    // TeamThreadRange is correct at any team size.
-    constexpr int kPreferredTeamSize = ((kPointsPerElement + 31) / 32) * 32;
-    int const team_size = std::min<int>(kPreferredTeamSize, ExecSpace().concurrency());
-    constexpr int kMinTeamsPerSM = std::clamp(kThreadsPerSM / kPreferredTeamSize, 1, detail::kMaxTeamsPerSM);
-    using TeamPolicyType = Kokkos::TeamPolicy<ExecSpace, Kokkos::LaunchBounds<kPreferredTeamSize, kMinTeamsPerSM>>;
-    using TeamMember = typename TeamPolicyType::member_type;
-    // Constant-Jacobian meshes carry the element geometry (9 inverse-Jacobian
-    // entries + the determinant) in a small per-team scratch buffer.
-    constexpr bool kConstJac = HasConstantJacobian<MESH_TYPE>::value;
-    TeamPolicyType policy(n_iter, team_size);
-    // One buffer carries the displacements in and the forces out: the stiffness
-    // kernel overwrites it after the barrier that ends its read phase. Halving
-    // this buffer is what lifts the occupancy off its shared-memory limit.
-    size_t const bytes_fields = ScratchView1D::shmem_size(kNumFields * kPointsPerElement);
-    size_t const bytes_flux = ScratchView1D::shmem_size(9 * kPointsPerElement);
-    size_t const bytes_geom = kConstJac ? ScratchView1D::shmem_size(10) : 0;
-    size_t const bytes_tab = ScratchView1D::shmem_size(INTEGRAL_TYPE::kBasisTableSize);
-    size_t const bytes_idx = ScratchViewInt::shmem_size(kPointsPerElement);
-    policy.set_scratch_size(0, Kokkos::PerTeam(bytes_fields + bytes_flux + bytes_geom + bytes_tab + bytes_idx
-                             +2 * alignof(detail::Float4)));
-
-    Kokkos::parallel_for(
-        "Solver Element Contribution Iso Team", policy, KOKKOS_LAMBDA(const TeamMember& team) {
-          int const _loop_idx = team.league_rank();
-          int const elementNumber = list_on ? list_local[_loop_idx] : _loop_idx;
-
-          // Displacements in, forces out, same storage.
-          // Aligned for the 16-byte loads of the stiffness kernel.
-          ScratchView1D localFields(
-              static_cast<float*>(team.team_scratch(0).get_shmem_aligned(bytes_fields, alignof(detail::Float4))),
-              kNumFields * kPointsPerElement);
-          ScratchView1D fluxScratch(
-              static_cast<float*>(team.team_scratch(0).get_shmem_aligned(bytes_flux, alignof(detail::Float4))),
-              9 * kPointsPerElement);
-          ScratchView1D basisTab(team.team_scratch(0), INTEGRAL_TYPE::kBasisTableSize);
-          // Global index of each node, read once here and reused by the callback and the scatter.
-          ScratchViewInt nodeIdx(team.team_scratch(0), kPointsPerElement);
-          // Filled before the gather barrier, so it needs no barrier of its own.
-          Kokkos::parallel_for(Kokkos::TeamThreadRange(team, INTEGRAL_TYPE::kBasisTableSize),
-                               [&](const int idx) { basisTab(idx) = INTEGRAL_TYPE::basisTableEntry(idx); });
-
-          Kokkos::parallel_for(Kokkos::TeamThreadRange(team, kPointsPerElement), [&](const int localIdx) {
-            int const i = localIdx % dim;
-            int const j = (localIdx / dim) % dim;
-            int const k = localIdx / (dim * dim);
-            int const globalIdx = mesh_local.globalNodeIndex(elementNumber, i, j, k);
-            nodeIdx(localIdx) = globalIdx;
-            for (int f = 0; f < kNumFields; ++f)
-              localFields(f * kPointsPerElement + localIdx) = data.getCurrentField(f)(globalIdx);
-          });
-          team.team_barrier();
-
-          float cornerCoords[8][3];
-          {
-            auto const eIdx = mesh_local.elementIndex(elementNumber);
-            int I = 0;
-            for (int kv = 0; kv < 2; ++kv)
-              for (int jv = 0; jv < 2; ++jv)
-                for (int iv = 0; iv < 2; ++iv)
-                  mesh_local.vertexCoords(mesh_local.globalVertexIndex(eIdx, iv, jv, kv), cornerCoords[I++]);
-          }
-
-          float mu_e = 0.0f, lambda_e = 0.0f;
-          if constexpr (!IS_MODEL_ON_NODES) {
-            float const vp_e = mesh_local.getModelVpOnElement(elementNumber);
-            float const vs_e = mesh_local.getModelVsOnElement(elementNumber);
-            float const rho_e = mesh_local.getModelRhoOnElement(elementNumber);
-            mu_e = rho_e * vs_e * vs_e;
-            lambda_e = rho_e * (vp_e * vp_e - 2.0f * vs_e * vs_e);
-          }
-
-          auto const iso_flux = [&](int qa, int qb, int qc, float const(&J_inv)[3][3], float const(&grad_u_ref)[3][3],
-                                    float(&flux)[3][3]) {
-            float mu, lambda;
-            if constexpr (IS_MODEL_ON_NODES) {
-              int const gIndex = nodeIdx(qa + qb * dim + qc * dim * dim);
-              float const vp = mesh_local.getModelVpOnNodes(gIndex);
-              float const vs = mesh_local.getModelVsOnNodes(gIndex);
-              float const rho = mesh_local.getModelRhoOnNodes(gIndex);
-              mu = rho * vs * vs;
-              lambda = rho * (vp * vp - 2.0f * vs * vs);
-            } else {
-              mu = mu_e;
-              lambda = lambda_e;
-            }
-            flux::elasticFluxIso(J_inv, mu, lambda, grad_u_ref, flux);
-          };
-
-          if constexpr (HasConstantJacobian<MESH_TYPE>::value) {
-            ScratchView1D geom(team.team_scratch(0), 10);
-            if (team.team_rank() == 0) {
-              // invJacobianTransformation accumulates into J, so it must start at zero.
-              float J_inv[3][3] = {{0}};
-              float const detJ = INTEGRAL_TYPE::invJacobianTransformation(0, 0, 0, cornerCoords, J_inv);
-              for (int a = 0; a < 3; ++a)
-                for (int b = 0; b < 3; ++b) geom(a * 3 + b) = J_inv[a][b];
-              geom(9) = detJ;
-            }
-            team.team_barrier();
-            INTEGRAL_TYPE::computeElasticStiffnessSumFactTeam(team, &geom(0), &localFields(0), &localFields(0),
-                                                              &fluxScratch(0), iso_flux, &basisTab(0));
-          } else {
-            INTEGRAL_TYPE::computeElasticStiffnessSumFactTeam(team, cornerCoords, &localFields(0), &localFields(0),
-                                                              &fluxScratch(0), iso_flux, &basisTab(0));
-          }
-          team.team_barrier();
-
-          Kokkos::parallel_for(Kokkos::TeamThreadRange(team, kPointsPerElement), [&](const int localIdx) {
-            int const globalIdx = nodeIdx(localIdx);
-            for (int f = 0; f < kNumFields; ++f) {
-              ATOMICADD(local_workVectorsGlobal[f][globalIdx], localFields(f * kPointsPerElement + localIdx));
-            }
-          });
-        });
-  }
-
-}
-
-template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES, physicType PHYSICS>
-template <int kThreadsPerSM, typename NodeFlux>
+template <typename NodeFlux>
 void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::launchElasticTeamZ(const DataType& data, char const* label, NodeFlux const& node_flux) {
     static_assert(IS_MODEL_ON_NODES, "the z-deformed elastic kernel reads the model on nodes");
     bool const list_on = m_list_mode_;
@@ -418,7 +261,7 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::lau
 
     constexpr int dim = ORDER + 1;
     constexpr int kPreferredTeamSize = ((kPointsPerElement + 31) / 32) * 32;
-    constexpr int kMinTeamsPerSM = std::clamp(kThreadsPerSM / kPreferredTeamSize, 1, detail::kMaxTeamsPerSM);
+    constexpr int kMinTeamsPerSM = std::clamp(detail::kTeamZThreadsPerSM / kPreferredTeamSize, 1, detail::kMaxTeamsPerSM);
 
     using ExecSpace = Kokkos::DefaultExecutionSpace;
     using TeamPolicyType = Kokkos::TeamPolicy<ExecSpace, Kokkos::LaunchBounds<kPreferredTeamSize, kMinTeamsPerSM>>;
@@ -548,23 +391,28 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::lau
 }
 
 template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES, physicType PHYSICS>
-template <int kThreadsPerSM>
 void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::launchIsoTeamZ(const DataType& data) {
   auto mesh_local = m_mesh;
-  launchElasticTeamZ<kThreadsPerSM>(
-      data, "Solver Element Contribution Iso TeamZ",
-      KOKKOS_LAMBDA(int gIndex, float const(&J_inv)[3][3], float const(&grad_u_ref)[3][3], float(&flux)[3][3]) {
-        float const vp = mesh_local.getModelVpOnNodes(gIndex);
-        float const vs = mesh_local.getModelVsOnNodes(gIndex);
-        float const rho = mesh_local.getModelRhoOnNodes(gIndex);
-        float const mu = rho * vs * vs;
-        float const lambda = rho * (vp * vp - 2.0f * vs * vs);
-        flux::elasticFluxIso(J_inv, mu, lambda, grad_u_ref, flux);
-      });
+  // avoid extended __host__ __device__ lambda cannot first-capture variable in
+  // constexpr-if context
+  (void)mesh_local;
+  // Every solver compiles this member; only the elastic on-nodes z-deformed ones can launch the kernel.
+  if constexpr (PHYSICS == utils::enums::physicType::kElastic && IS_MODEL_ON_NODES &&
+                detail::has_z_deformed_sumfact<INTEGRAL_TYPE>::value) {
+    launchElasticTeamZ(
+        data, "Solver Element Contribution Iso TeamZ",
+        KOKKOS_LAMBDA(int gIndex, float const(&J_inv)[3][3], float const(&grad_u_ref)[3][3], float(&flux)[3][3]) {
+          float const vp = mesh_local.getModelVpOnNodes(gIndex);
+          float const vs = mesh_local.getModelVsOnNodes(gIndex);
+          float const rho = mesh_local.getModelRhoOnNodes(gIndex);
+          float const mu = rho * vs * vs;
+          float const lambda = rho * (vp * vp - 2.0f * vs * vs);
+          flux::elasticFluxIso(J_inv, mu, lambda, grad_u_ref, flux);
+        });
+  }
 }
 
 template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES, physicType PHYSICS>
-template <int kThreadsPerSM>
 void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::launchTtiTeamZ(const DataType& data) {
   auto ctti_local = cttiNodes_;
   // Two 16-byte loads per node instead of eight scalar ones: each scalar load of a warp
@@ -574,18 +422,25 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::lau
       reinterpret_cast<std::uintptr_t>(ctti_local.data()) % alignof(detail::Float4) != 0)
     throw std::runtime_error("launchTtiTeamZ: cttiNodes_ not packed for 16-byte loads.");
   detail::Float4 const* ctti_quads = reinterpret_cast<detail::Float4 const*>(ctti_local.data());
-  launchElasticTeamZ<kThreadsPerSM>(
-      data, "Solver Element Contribution Tti TeamZ",
-      KOKKOS_LAMBDA(int gIndex, float const(&J_inv)[3][3], float const(&grad_u_ref)[3][3], float(&flux)[3][3]) {
-        float p[flux::kTtiCompactSize];
-        detail::Float4 const lo = ctti_quads[2 * static_cast<size_t>(gIndex)];
-        detail::Float4 const hi = ctti_quads[2 * static_cast<size_t>(gIndex) + 1];
-        for (int j = 0; j < 4; ++j) {
-          p[j] = lo.v[j];
-          p[j + 4] = hi.v[j];
-        }
-        flux::elasticFluxTtiCompactZDeformed(J_inv, p, grad_u_ref, flux);
-      });
+  // avoid extended __host__ __device__ lambda cannot first-capture variable in
+  // constexpr-if context
+  (void)ctti_quads;
+  // Every solver compiles this member; only the elastic on-nodes z-deformed ones can launch the kernel.
+  if constexpr (PHYSICS == utils::enums::physicType::kElastic && IS_MODEL_ON_NODES &&
+                detail::has_z_deformed_sumfact<INTEGRAL_TYPE>::value) {
+    launchElasticTeamZ(
+        data, "Solver Element Contribution Tti TeamZ",
+        KOKKOS_LAMBDA(int gIndex, float const(&J_inv)[3][3], float const(&grad_u_ref)[3][3], float(&flux)[3][3]) {
+          float p[flux::kTtiCompactSize];
+          detail::Float4 const lo = ctti_quads[2 * static_cast<size_t>(gIndex)];
+          detail::Float4 const hi = ctti_quads[2 * static_cast<size_t>(gIndex) + 1];
+          for (int j = 0; j < 4; ++j) {
+            p[j] = lo.v[j];
+            p[j + 4] = hi.v[j];
+          }
+          flux::elasticFluxTtiCompactZDeformed(J_inv, p, grad_u_ref, flux);
+        });
+  }
 }
 
 template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES, physicType PHYSICS>
@@ -596,20 +451,161 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
                 IS_MODEL_ON_NODES && detail::has_z_deformed_sumfact<INTEGRAL_TYPE>::value) {
     prepareZDeformedGeometry();
     if (zDeformedEnabled_) {
-      launchIsoTeamZ<1024>(data);
+      launchIsoTeamZ(data);
       return;
     }
   }
 
-  switch (detail::threadsPerSMTarget()) {
-    case 1536:
-      launchIsoTeam<1536>(data);
-      break;
-    case 2048:
-      launchIsoTeam<2048>(data);
-      break;
-    default:
-      launchIsoTeam<1024>(data);
+  auto mesh_local = m_mesh;
+  bool const list_on = m_list_mode_;
+  auto list_local = m_elem_list_;
+  int const n_iter = list_on ? m_n_elem_list_ : mesh_local.getNumberOfElements();
+
+  std::array<std::remove_reference_t<decltype(workVectorsGlobal_[0])>, kNumFields> local_workVectorsGlobal;
+  for (int f = 0; f < kNumFields; ++f) {
+    local_workVectorsGlobal[f] = workVectorsGlobal_[f];
+  }
+
+  // avoid extended __host__ __device__ lambda cannot first-capture variable in
+  // constexpr-if context
+  (void)mesh_local;
+  (void)list_on;
+  (void)list_local;
+  (void)n_iter;
+  (void)local_workVectorsGlobal;
+
+  if constexpr (PHYSICS == utils::enums::physicType::kElastic) {
+    using ExecSpace = Kokkos::DefaultExecutionSpace;
+    using ScratchView1D = Kokkos::View<float*, Kokkos::LayoutRight, ExecSpace::scratch_memory_space,
+                                       Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
+    using ScratchViewInt = Kokkos::View<int*, Kokkos::LayoutRight, ExecSpace::scratch_memory_space,
+                                        Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
+
+    constexpr int dim = ORDER + 1;
+
+    // A team owns one element: gather and scatter are spread over its threads,
+    // which makes them coalesced, and the per-element buffers move from
+    // per-thread local memory to shared memory.
+    //
+    // Every team range covers kPointsPerElement, so a larger team only adds
+    // threads that idle at the barriers. Round up to a whole warp so no partial
+    // warp idles where kPointsPerElement is not a multiple of 32, then clamp to
+    // what the backend can actually provide: a host backend caps the team size
+    // at its thread count, and asking for more aborts at launch. A
+    // TeamThreadRange is correct at any team size.
+    constexpr int kPreferredTeamSize = ((kPointsPerElement + 31) / 32) * 32;
+    int const team_size = std::min<int>(kPreferredTeamSize, ExecSpace().concurrency());
+    constexpr int kMinTeamsPerSM = std::clamp(detail::kIsoTeamThreadsPerSM / kPreferredTeamSize, 1, detail::kMaxTeamsPerSM);
+    using TeamPolicyType = Kokkos::TeamPolicy<ExecSpace, Kokkos::LaunchBounds<kPreferredTeamSize, kMinTeamsPerSM>>;
+    using TeamMember = typename TeamPolicyType::member_type;
+    // Constant-Jacobian meshes carry the element geometry (9 inverse-Jacobian
+    // entries + the determinant) in a small per-team scratch buffer.
+    constexpr bool kConstJac = HasConstantJacobian<MESH_TYPE>::value;
+    TeamPolicyType policy(n_iter, team_size);
+    // One buffer carries the displacements in and the forces out: the stiffness
+    // kernel overwrites it after the barrier that ends its read phase. Halving
+    // this buffer is what lifts the occupancy off its shared-memory limit.
+    size_t const bytes_fields = ScratchView1D::shmem_size(kNumFields * kPointsPerElement);
+    size_t const bytes_flux = ScratchView1D::shmem_size(9 * kPointsPerElement);
+    size_t const bytes_geom = kConstJac ? ScratchView1D::shmem_size(10) : 0;
+    size_t const bytes_tab = ScratchView1D::shmem_size(INTEGRAL_TYPE::kBasisTableSize);
+    size_t const bytes_idx = ScratchViewInt::shmem_size(kPointsPerElement);
+    policy.set_scratch_size(0, Kokkos::PerTeam(bytes_fields + bytes_flux + bytes_geom + bytes_tab + bytes_idx
+                             +2 * alignof(detail::Float4)));
+
+    Kokkos::parallel_for(
+        "Solver Element Contribution Iso Team", policy, KOKKOS_LAMBDA(const TeamMember& team) {
+          int const _loop_idx = team.league_rank();
+          int const elementNumber = list_on ? list_local[_loop_idx] : _loop_idx;
+
+          // Displacements in, forces out, same storage.
+          // Aligned for the 16-byte loads of the stiffness kernel.
+          ScratchView1D localFields(
+              static_cast<float*>(team.team_scratch(0).get_shmem_aligned(bytes_fields, alignof(detail::Float4))),
+              kNumFields * kPointsPerElement);
+          ScratchView1D fluxScratch(
+              static_cast<float*>(team.team_scratch(0).get_shmem_aligned(bytes_flux, alignof(detail::Float4))),
+              9 * kPointsPerElement);
+          ScratchView1D basisTab(team.team_scratch(0), INTEGRAL_TYPE::kBasisTableSize);
+          // Global index of each node, read once here and reused by the callback and the scatter.
+          ScratchViewInt nodeIdx(team.team_scratch(0), kPointsPerElement);
+          // Filled before the gather barrier, so it needs no barrier of its own.
+          Kokkos::parallel_for(Kokkos::TeamThreadRange(team, INTEGRAL_TYPE::kBasisTableSize),
+                               [&](const int idx) { basisTab(idx) = INTEGRAL_TYPE::basisTableEntry(idx); });
+
+          Kokkos::parallel_for(Kokkos::TeamThreadRange(team, kPointsPerElement), [&](const int localIdx) {
+            int const i = localIdx % dim;
+            int const j = (localIdx / dim) % dim;
+            int const k = localIdx / (dim * dim);
+            int const globalIdx = mesh_local.globalNodeIndex(elementNumber, i, j, k);
+            nodeIdx(localIdx) = globalIdx;
+            for (int f = 0; f < kNumFields; ++f)
+              localFields(f * kPointsPerElement + localIdx) = data.getCurrentField(f)(globalIdx);
+          });
+          team.team_barrier();
+
+          float cornerCoords[8][3];
+          {
+            auto const eIdx = mesh_local.elementIndex(elementNumber);
+            int I = 0;
+            for (int kv = 0; kv < 2; ++kv)
+              for (int jv = 0; jv < 2; ++jv)
+                for (int iv = 0; iv < 2; ++iv)
+                  mesh_local.vertexCoords(mesh_local.globalVertexIndex(eIdx, iv, jv, kv), cornerCoords[I++]);
+          }
+
+          float mu_e = 0.0f, lambda_e = 0.0f;
+          if constexpr (!IS_MODEL_ON_NODES) {
+            float const vp_e = mesh_local.getModelVpOnElement(elementNumber);
+            float const vs_e = mesh_local.getModelVsOnElement(elementNumber);
+            float const rho_e = mesh_local.getModelRhoOnElement(elementNumber);
+            mu_e = rho_e * vs_e * vs_e;
+            lambda_e = rho_e * (vp_e * vp_e - 2.0f * vs_e * vs_e);
+          }
+
+          auto const iso_flux = [&](int qa, int qb, int qc, float const(&J_inv)[3][3], float const(&grad_u_ref)[3][3],
+                                    float(&flux)[3][3]) {
+            float mu, lambda;
+            if constexpr (IS_MODEL_ON_NODES) {
+              int const gIndex = nodeIdx(qa + qb * dim + qc * dim * dim);
+              float const vp = mesh_local.getModelVpOnNodes(gIndex);
+              float const vs = mesh_local.getModelVsOnNodes(gIndex);
+              float const rho = mesh_local.getModelRhoOnNodes(gIndex);
+              mu = rho * vs * vs;
+              lambda = rho * (vp * vp - 2.0f * vs * vs);
+            } else {
+              mu = mu_e;
+              lambda = lambda_e;
+            }
+            flux::elasticFluxIso(J_inv, mu, lambda, grad_u_ref, flux);
+          };
+
+          if constexpr (HasConstantJacobian<MESH_TYPE>::value) {
+            ScratchView1D geom(team.team_scratch(0), 10);
+            if (team.team_rank() == 0) {
+              // invJacobianTransformation accumulates into J, so it must start at zero.
+              float J_inv[3][3] = {{0}};
+              float const detJ = INTEGRAL_TYPE::invJacobianTransformation(0, 0, 0, cornerCoords, J_inv);
+              for (int a = 0; a < 3; ++a)
+                for (int b = 0; b < 3; ++b) geom(a * 3 + b) = J_inv[a][b];
+              geom(9) = detJ;
+            }
+            team.team_barrier();
+            INTEGRAL_TYPE::computeElasticStiffnessSumFactTeam(team, &geom(0), &localFields(0), &localFields(0),
+                                                              &fluxScratch(0), iso_flux, &basisTab(0));
+          } else {
+            INTEGRAL_TYPE::computeElasticStiffnessSumFactTeam(team, cornerCoords, &localFields(0), &localFields(0),
+                                                              &fluxScratch(0), iso_flux, &basisTab(0));
+          }
+          team.team_barrier();
+
+          Kokkos::parallel_for(Kokkos::TeamThreadRange(team, kPointsPerElement), [&](const int localIdx) {
+            int const globalIdx = nodeIdx(localIdx);
+            for (int f = 0; f < kNumFields; ++f) {
+              ATOMICADD(local_workVectorsGlobal[f][globalIdx], localFields(f * kPointsPerElement + localIdx));
+            }
+          });
+        });
   }
 }
 
@@ -1185,16 +1181,7 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
                 !detail::has_z_deformed_sumfact<INTEGRAL_TYPE>::value) {
     throw std::runtime_error("computeElementContributions_Tti_TeamZ: needs an elastic on-nodes z-deformed setup.");
   } else {
-    switch (detail::threadsPerSMTarget()) {
-      case 1536:
-        launchTtiTeamZ<1536>(data);
-        break;
-      case 2048:
-        launchTtiTeamZ<2048>(data);
-        break;
-      default:
-        launchTtiTeamZ<1024>(data);
-    }
+    launchTtiTeamZ(data);
   }
 }
 
