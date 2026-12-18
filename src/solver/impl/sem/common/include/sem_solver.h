@@ -40,6 +40,21 @@ inline auto lightWeightRange(int const n) { return lightWeight(Kokkos::RangePoli
 struct alignas(16) Float4 {
   float v[4];
 };
+
+// Resident-block limit per SM of the target GPU: asking for more is out of range and ignored by the compiler.
+#if defined(KOKKOS_ARCH_ADA89) || defined(KOKKOS_ARCH_BLACKWELL120)
+inline constexpr int kMaxTeamsPerSM = 24;
+#elif defined(KOKKOS_ARCH_TURING75) || defined(KOKKOS_ARCH_AMPERE86) || defined(KOKKOS_ARCH_AMPERE87)
+inline constexpr int kMaxTeamsPerSM = 16;
+#else
+inline constexpr int kMaxTeamsPerSM = 32;
+#endif
+
+/// Resident threads per SM targeted by the elastic Iso_Team kernel; caps its registers through LaunchBounds.
+inline constexpr int kIsoTeamThreadsPerSM = 1536;
+/// Same target for the elastic z-deformed TeamZ kernels; a higher target makes the TTI flux spill registers.
+inline constexpr int kTeamZThreadsPerSM = 1024;
+
 }  // namespace detail
 
 /**
@@ -299,6 +314,12 @@ class SEMsolver : public Solver {
   void computeElementContributions_Iso(const DataType& data);
   void computeElementContributions_Iso_Flat(const DataType& data);
   void computeElementContributions_Iso_Team(const DataType& data);
+  void launchTtiTeamZ(const DataType& data);
+  /// Runs the elastic stiffness on a z-deformed mesh; node_flux(gIndex, J_inv, grad_u_ref, flux)
+  /// gives the stress flux at global node gIndex.
+  template <typename NodeFlux>
+  void launchElasticTeamZ(const DataType& data, char const* label, NodeFlux const& node_flux);
+  void launchIsoTeamZ(const DataType& data);
   void computeElementContributions_Vti(const DataType& data);
   void computeElementContributions_Vti_Flat(const DataType& data);
   void computeElementContributions_Vti_Team(const DataType& data);

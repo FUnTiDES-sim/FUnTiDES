@@ -84,15 +84,10 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
   auto& myData = dynamic_cast<DataType&>(data);
 
   resetGlobalVectors(m_mesh.getNumberOfNodes());
-  FENCE
   applyRHSTerm(timeSample, dt, myData);
-  FENCE
   computeElementContributions(myData);
+  if (attenuationEnabled_ && nSls_ > 0) computeAttenuationContributions(myData);
   FENCE
-  if (attenuationEnabled_ && nSls_ > 0) {
-    computeAttenuationContributions(myData);
-    FENCE
-  }
 }
 
 template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES,
