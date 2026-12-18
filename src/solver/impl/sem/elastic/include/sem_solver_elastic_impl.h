@@ -244,150 +244,151 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
 
 template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES, physicType PHYSICS>
 template <typename NodeFlux>
-void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::launchElasticTeamZ(const DataType& data, char const* label, NodeFlux const& node_flux) {
-    static_assert(IS_MODEL_ON_NODES, "the z-deformed elastic kernel reads the model on nodes");
-    bool const list_on = m_list_mode_;
-    auto list_local = m_elem_list_;
-    int const nElems = m_mesh.getNumberOfElements();
-    int const n_iter = list_on ? m_n_elem_list_ : nElems;
-    auto zgeom = zDeformedGeom_;
-    int const* elemNodes = zDeformedNodeTable();
-    float const* basisTabGlobal = zDeformedBasisTab_.data();
+void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::launchElasticTeamZ(
+    const DataType& data, char const* label, NodeFlux const& node_flux) {
+  static_assert(IS_MODEL_ON_NODES, "the z-deformed elastic kernel reads the model on nodes");
+  bool const list_on = m_list_mode_;
+  auto list_local = m_elem_list_;
+  int const nElems = m_mesh.getNumberOfElements();
+  int const n_iter = list_on ? m_n_elem_list_ : nElems;
+  auto zgeom = zDeformedGeom_;
+  int const* elemNodes = zDeformedNodeTable();
+  float const* basisTabGlobal = zDeformedBasisTab_.data();
 
-    std::array<std::remove_reference_t<decltype(workVectorsGlobal_[0])>, kNumFields> local_workVectorsGlobal;
-    for (int f = 0; f < kNumFields; ++f) {
-      local_workVectorsGlobal[f] = workVectorsGlobal_[f];
-    }
+  std::array<std::remove_reference_t<decltype(workVectorsGlobal_[0])>, kNumFields> local_workVectorsGlobal;
+  for (int f = 0; f < kNumFields; ++f) {
+    local_workVectorsGlobal[f] = workVectorsGlobal_[f];
+  }
 
-    constexpr int dim = ORDER + 1;
-    constexpr int kPreferredTeamSize = ((kPointsPerElement + 31) / 32) * 32;
-    constexpr int kMinTeamsPerSM = std::clamp(detail::kTeamZThreadsPerSM / kPreferredTeamSize, 1, detail::kMaxTeamsPerSM);
+  constexpr int dim = ORDER + 1;
+  constexpr int kPreferredTeamSize = ((kPointsPerElement + 31) / 32) * 32;
+  constexpr int kMinTeamsPerSM = std::clamp(detail::kTeamZThreadsPerSM / kPreferredTeamSize, 1, detail::kMaxTeamsPerSM);
 
-    using ExecSpace = Kokkos::DefaultExecutionSpace;
-    using TeamPolicyType = Kokkos::TeamPolicy<ExecSpace, Kokkos::LaunchBounds<kPreferredTeamSize, kMinTeamsPerSM>>;
-    using TeamMember = typename TeamPolicyType::member_type;
-    using ScratchViewInt = Kokkos::View<int*, Kokkos::LayoutRight, ExecSpace::scratch_memory_space,
-                                        Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
+  using ExecSpace = Kokkos::DefaultExecutionSpace;
+  using TeamPolicyType = Kokkos::TeamPolicy<ExecSpace, Kokkos::LaunchBounds<kPreferredTeamSize, kMinTeamsPerSM>>;
+  using TeamMember = typename TeamPolicyType::member_type;
+  using ScratchViewInt =
+      Kokkos::View<int*, Kokkos::LayoutRight, ExecSpace::scratch_memory_space, Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
 
-    int const team_size = std::min<int>(kPreferredTeamSize, ExecSpace().concurrency());
-    // Several consecutive elements per team, fewer on small meshes so that the league still fills the device.
-    constexpr int kMaxElemsPerTeam = 8;
-    constexpr int kMinWaves = 4;
-    int const resident_teams = std::max<int>(1, ExecSpace().concurrency() / kPreferredTeamSize);
-    // J00, J11 and the eight vertex z; the last entry of the geometry table is unused in elastic.
-    constexpr int kGeomEntries = kZGeomStride - 1;
-    bool const pipelined = team_size >= std::max(kPointsPerElement, kGeomEntries);
-    int const elems_per_team = pipelined ? std::clamp(n_iter / (kMinWaves * resident_teams), 1, kMaxElemsPerTeam) : 1;
-    TeamPolicyType policy((n_iter + elems_per_team - 1) / elems_per_team, team_size);
-    // One float block: fields (then forces), fluxes, basis table and element geometry. The geometry is
-    // read by the whole team as three 16-byte blocks, so it starts on a 16-byte boundary.
-    constexpr int kFluxOffset = kNumFields * kPointsPerElement;
-    constexpr int kTabOffset = kFluxOffset + 9 * kPointsPerElement;
-    constexpr int kGeomOffset = ((kTabOffset + INTEGRAL_TYPE::kBasisTableSize + 3) / 4) * 4;
-    constexpr int kGeomPadded = ((kGeomEntries + 3) / 4) * 4;
-    static_assert(kGeomPadded == 12, "the geometry is read as three 16-byte blocks");
-    constexpr int kScratchFloats = kGeomOffset + kGeomPadded;
-    constexpr size_t kScratchBytes = kScratchFloats * sizeof(float);
-    size_t const bytes = kScratchBytes + alignof(detail::Float4) + ScratchViewInt::shmem_size(kPointsPerElement);
-    policy.set_scratch_size(0, Kokkos::PerTeam(bytes));
+  int const team_size = std::min<int>(kPreferredTeamSize, ExecSpace().concurrency());
+  // Several consecutive elements per team, fewer on small meshes so that the league still fills the device.
+  constexpr int kMaxElemsPerTeam = 8;
+  constexpr int kMinWaves = 4;
+  int const resident_teams = std::max<int>(1, ExecSpace().concurrency() / kPreferredTeamSize);
+  // J00, J11 and the eight vertex z; the last entry of the geometry table is unused in elastic.
+  constexpr int kGeomEntries = kZGeomStride - 1;
+  bool const pipelined = team_size >= std::max(kPointsPerElement, kGeomEntries);
+  int const elems_per_team = pipelined ? std::clamp(n_iter / (kMinWaves * resident_teams), 1, kMaxElemsPerTeam) : 1;
+  TeamPolicyType policy((n_iter + elems_per_team - 1) / elems_per_team, team_size);
+  // One float block: fields (then forces), fluxes, basis table and element geometry. The geometry is
+  // read by the whole team as three 16-byte blocks, so it starts on a 16-byte boundary.
+  constexpr int kFluxOffset = kNumFields * kPointsPerElement;
+  constexpr int kTabOffset = kFluxOffset + 9 * kPointsPerElement;
+  constexpr int kGeomOffset = ((kTabOffset + INTEGRAL_TYPE::kBasisTableSize + 3) / 4) * 4;
+  constexpr int kGeomPadded = ((kGeomEntries + 3) / 4) * 4;
+  static_assert(kGeomPadded == 12, "the geometry is read as three 16-byte blocks");
+  constexpr int kScratchFloats = kGeomOffset + kGeomPadded;
+  constexpr size_t kScratchBytes = kScratchFloats * sizeof(float);
+  size_t const bytes = kScratchBytes + alignof(detail::Float4) + ScratchViewInt::shmem_size(kPointsPerElement);
+  policy.set_scratch_size(0, Kokkos::PerTeam(bytes));
 
-    Kokkos::parallel_for(
-        label, detail::lightWeight(policy), KOKKOS_LAMBDA(const TeamMember& team) {
-          float* scratch =
-              static_cast<float*>(team.team_scratch(0).get_shmem_aligned(kScratchBytes, alignof(detail::Float4)));
-          // Global index of each node, read once here and reused by the callback and the scatter.
-          ScratchViewInt nodeIdx(team.team_scratch(0), kPointsPerElement);
-          // Displacements in, forces out, same storage.
-          float* localFields = scratch;
-          float* fluxScratch = scratch + kFluxOffset;
-          float* basisTab = scratch + kTabOffset;
-          float* geomSh = scratch + kGeomOffset;
-          detail::Float4 const* geom4 = reinterpret_cast<detail::Float4 const*>(geomSh);
+  Kokkos::parallel_for(
+      label, detail::lightWeight(policy), KOKKOS_LAMBDA(const TeamMember& team) {
+        float* scratch =
+            static_cast<float*>(team.team_scratch(0).get_shmem_aligned(kScratchBytes, alignof(detail::Float4)));
+        // Global index of each node, read once here and reused by the callback and the scatter.
+        ScratchViewInt nodeIdx(team.team_scratch(0), kPointsPerElement);
+        // Displacements in, forces out, same storage.
+        float* localFields = scratch;
+        float* fluxScratch = scratch + kFluxOffset;
+        float* basisTab = scratch + kTabOffset;
+        float* geomSh = scratch + kGeomOffset;
+        detail::Float4 const* geom4 = reinterpret_cast<detail::Float4 const*>(geomSh);
 
-          int const first_rank = team.league_rank() * elems_per_team;
-          int const n_here = Kokkos::min(elems_per_team, n_iter - first_rank);
-          int const point = team.team_rank();
-          bool const owns_point = pipelined && point < kPointsPerElement;
-          bool const carries_geom = pipelined && point < kGeomEntries;
+        int const first_rank = team.league_rank() * elems_per_team;
+        int const n_here = Kokkos::min(elems_per_team, n_iter - first_rank);
+        int const point = team.team_rank();
+        bool const owns_point = pipelined && point < kPointsPerElement;
+        bool const carries_geom = pipelined && point < kGeomEntries;
 
-          // Same two-stage pipeline as computeElementContributions_Acoustic_TeamZ().
-          int ahead_node = 0;
-          int ahead_e = 0;
-          int next_node = 0;
-          float next_fields[kNumFields] = {};
-          float next_geom = 0.0f;
-          auto const load_index = [&](int rank) {
-            // Indexed by the league position, so the gather does not wait for the element list.
-            if (owns_point) ahead_node = elemNodes[rank * kPointsPerElement + point];
-            if (carries_geom) ahead_e = list_on ? list_local[rank] : rank;
-          };
-          auto const load_values = [&]() {
-            if (owns_point) {
-              next_node = ahead_node;
-              for (int f = 0; f < kNumFields; ++f) next_fields[f] = data.getCurrentField(f)(next_node);
-            }
-            if (carries_geom) next_geom = zgeom(point * nElems + ahead_e);
-          };
+        // Same two-stage pipeline as computeElementContributions_Acoustic_TeamZ().
+        int ahead_node = 0;
+        int ahead_e = 0;
+        int next_node = 0;
+        float next_fields[kNumFields] = {};
+        float next_geom = 0.0f;
+        auto const load_index = [&](int rank) {
+          // Indexed by the league position, so the gather does not wait for the element list.
+          if (owns_point) ahead_node = elemNodes[rank * kPointsPerElement + point];
+          if (carries_geom) ahead_e = list_on ? list_local[rank] : rank;
+        };
+        auto const load_values = [&]() {
+          if (owns_point) {
+            next_node = ahead_node;
+            for (int f = 0; f < kNumFields; ++f) next_fields[f] = data.getCurrentField(f)(next_node);
+          }
+          if (carries_geom) next_geom = zgeom(point * nElems + ahead_e);
+        };
+        if (pipelined) {
+          load_index(first_rank);
+          load_values();
+          if (n_here > 1) load_index(first_rank + 1);
+        }
+
+        for (int k = 0; k < n_here; ++k) {
+          int const rank = first_rank + k;
+
+          if (k == 0) {
+            // Filled before the gather barrier, so it needs no barrier of its own.
+            Kokkos::parallel_for(Kokkos::TeamThreadRange(team, INTEGRAL_TYPE::kBasisTableSize),
+                                 [&](const int idx) { basisTab[idx] = basisTabGlobal[idx]; });
+          }
+
           if (pipelined) {
-            load_index(first_rank);
-            load_values();
-            if (n_here > 1) load_index(first_rank + 1);
-          }
-
-          for (int k = 0; k < n_here; ++k) {
-            int const rank = first_rank + k;
-
-            if (k == 0) {
-              // Filled before the gather barrier, so it needs no barrier of its own.
-              Kokkos::parallel_for(Kokkos::TeamThreadRange(team, INTEGRAL_TYPE::kBasisTableSize),
-                                   [&](const int idx) { basisTab[idx] = basisTabGlobal[idx]; });
+            if (owns_point) {
+              nodeIdx(point) = next_node;
+              for (int f = 0; f < kNumFields; ++f) localFields[f * kPointsPerElement + point] = next_fields[f];
             }
-
-            if (pipelined) {
-              if (owns_point) {
-                nodeIdx(point) = next_node;
-                for (int f = 0; f < kNumFields; ++f) localFields[f * kPointsPerElement + point] = next_fields[f];
-              }
-              if (carries_geom) geomSh[point] = next_geom;
-            } else {
-              Kokkos::parallel_for(Kokkos::TeamThreadRange(team, kPointsPerElement), [&](const int localIdx) {
-                int const globalIdx = elemNodes[rank * kPointsPerElement + localIdx];
-                nodeIdx(localIdx) = globalIdx;
-                for (int f = 0; f < kNumFields; ++f)
-                  localFields[f * kPointsPerElement + localIdx] = data.getCurrentField(f)(globalIdx);
-              });
-              int const elementNumber = list_on ? list_local[rank] : rank;
-              Kokkos::parallel_for(Kokkos::TeamThreadRange(team, kGeomEntries),
-                                   [&](const int j) { geomSh[j] = zgeom(j * nElems + elementNumber); });
-            }
-            team.team_barrier();
-
-            if (k + 1 < n_here) load_values();
-            if (k + 2 < n_here) load_index(rank + 2);
-
-            // Entries J00, J11 and the eight vertex z, in that order.
-            detail::Float4 const g0 = geom4[0];
-            detail::Float4 const g1 = geom4[1];
-            detail::Float4 const g2 = geom4[2];
-            float const Z[8] = {g0.v[2], g0.v[3], g1.v[0], g1.v[1], g1.v[2], g1.v[3], g2.v[0], g2.v[1]};
-
-            auto const flux_at = [&](int qa, int qb, int qc, float const(&J_inv)[3][3], float const(&grad_u_ref)[3][3],
-                                     float(&flux)[3][3]) {
-              node_flux(nodeIdx(qa + qb * dim + qc * dim * dim), J_inv, grad_u_ref, flux);
-            };
-
-            INTEGRAL_TYPE::computeElasticStiffnessSumFactTeamZDeformed(team, g0.v[0], g0.v[1], Z, localFields,
-                                                                       localFields, fluxScratch, flux_at, basisTab);
-            team.team_barrier();
-
+            if (carries_geom) geomSh[point] = next_geom;
+          } else {
             Kokkos::parallel_for(Kokkos::TeamThreadRange(team, kPointsPerElement), [&](const int localIdx) {
-              int const globalIdx = nodeIdx(localIdx);
-              for (int f = 0; f < kNumFields; ++f) {
-                ATOMICADD(local_workVectorsGlobal[f][globalIdx], localFields[f * kPointsPerElement + localIdx]);
-              }
+              int const globalIdx = elemNodes[rank * kPointsPerElement + localIdx];
+              nodeIdx(localIdx) = globalIdx;
+              for (int f = 0; f < kNumFields; ++f)
+                localFields[f * kPointsPerElement + localIdx] = data.getCurrentField(f)(globalIdx);
             });
+            int const elementNumber = list_on ? list_local[rank] : rank;
+            Kokkos::parallel_for(Kokkos::TeamThreadRange(team, kGeomEntries),
+                                 [&](const int j) { geomSh[j] = zgeom(j * nElems + elementNumber); });
           }
-        });
+          team.team_barrier();
+
+          if (k + 1 < n_here) load_values();
+          if (k + 2 < n_here) load_index(rank + 2);
+
+          // Entries J00, J11 and the eight vertex z, in that order.
+          detail::Float4 const g0 = geom4[0];
+          detail::Float4 const g1 = geom4[1];
+          detail::Float4 const g2 = geom4[2];
+          float const Z[8] = {g0.v[2], g0.v[3], g1.v[0], g1.v[1], g1.v[2], g1.v[3], g2.v[0], g2.v[1]};
+
+          auto const flux_at = [&](int qa, int qb, int qc, float const(&J_inv)[3][3], float const(&grad_u_ref)[3][3],
+                                   float(&flux)[3][3]) {
+            node_flux(nodeIdx(qa + qb * dim + qc * dim * dim), J_inv, grad_u_ref, flux);
+          };
+
+          INTEGRAL_TYPE::computeElasticStiffnessSumFactTeamZDeformed(team, g0.v[0], g0.v[1], Z, localFields,
+                                                                     localFields, fluxScratch, flux_at, basisTab);
+          team.team_barrier();
+
+          Kokkos::parallel_for(Kokkos::TeamThreadRange(team, kPointsPerElement), [&](const int localIdx) {
+            int const globalIdx = nodeIdx(localIdx);
+            for (int f = 0; f < kNumFields; ++f) {
+              ATOMICADD(local_workVectorsGlobal[f][globalIdx], localFields[f * kPointsPerElement + localIdx]);
+            }
+          });
+        }
+      });
 }
 
 template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES, physicType PHYSICS>
@@ -446,7 +447,6 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::lau
 template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES, physicType PHYSICS>
 void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::computeElementContributions_Iso_Team(
     const DataType& data) {
-
   if constexpr (PHYSICS == utils::enums::physicType::kElastic && !HasConstantJacobian<MESH_TYPE>::value &&
                 IS_MODEL_ON_NODES && detail::has_z_deformed_sumfact<INTEGRAL_TYPE>::value) {
     prepareZDeformedGeometry();
@@ -495,7 +495,8 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
     // TeamThreadRange is correct at any team size.
     constexpr int kPreferredTeamSize = ((kPointsPerElement + 31) / 32) * 32;
     int const team_size = std::min<int>(kPreferredTeamSize, ExecSpace().concurrency());
-    constexpr int kMinTeamsPerSM = std::clamp(detail::kIsoTeamThreadsPerSM / kPreferredTeamSize, 1, detail::kMaxTeamsPerSM);
+    constexpr int kMinTeamsPerSM =
+        std::clamp(detail::kIsoTeamThreadsPerSM / kPreferredTeamSize, 1, detail::kMaxTeamsPerSM);
     using TeamPolicyType = Kokkos::TeamPolicy<ExecSpace, Kokkos::LaunchBounds<kPreferredTeamSize, kMinTeamsPerSM>>;
     using TeamMember = typename TeamPolicyType::member_type;
     // Constant-Jacobian meshes carry the element geometry (9 inverse-Jacobian
@@ -510,8 +511,8 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
     size_t const bytes_geom = kConstJac ? ScratchView1D::shmem_size(10) : 0;
     size_t const bytes_tab = ScratchView1D::shmem_size(INTEGRAL_TYPE::kBasisTableSize);
     size_t const bytes_idx = ScratchViewInt::shmem_size(kPointsPerElement);
-    policy.set_scratch_size(0, Kokkos::PerTeam(bytes_fields + bytes_flux + bytes_geom + bytes_tab + bytes_idx
-                             +2 * alignof(detail::Float4)));
+    policy.set_scratch_size(0, Kokkos::PerTeam(bytes_fields + bytes_flux + bytes_geom + bytes_tab + bytes_idx +
+                                               2 * alignof(detail::Float4)));
 
     Kokkos::parallel_for(
         "Solver Element Contribution Iso Team", policy, KOKKOS_LAMBDA(const TeamMember& team) {
@@ -780,8 +781,8 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
     size_t const bytes_geom = kConstJac ? ScratchView1D::shmem_size(10) : 0;
     size_t const bytes_tab = ScratchView1D::shmem_size(INTEGRAL_TYPE::kBasisTableSize);
     size_t const bytes_idx = ScratchViewInt::shmem_size(kPointsPerElement);
-    policy.set_scratch_size(0, Kokkos::PerTeam(bytes_fields + bytes_flux + bytes_geom + bytes_tab + bytes_idx
-                             +2 * alignof(detail::Float4)));
+    policy.set_scratch_size(0, Kokkos::PerTeam(bytes_fields + bytes_flux + bytes_geom + bytes_tab + bytes_idx +
+                                               2 * alignof(detail::Float4)));
 
     Kokkos::parallel_for(
         "Solver Element Contribution Vti Team", policy, KOKKOS_LAMBDA(const TeamMember& team) {
@@ -1081,8 +1082,8 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
     size_t const bytes_geom = kConstJac ? ScratchView1D::shmem_size(10) : 0;
     size_t const bytes_tab = ScratchView1D::shmem_size(INTEGRAL_TYPE::kBasisTableSize);
     size_t const bytes_idx = ScratchViewInt::shmem_size(kPointsPerElement);
-    policy.set_scratch_size(0, Kokkos::PerTeam(bytes_fields + bytes_flux + bytes_geom + bytes_tab + bytes_idx
-                             +2 * alignof(detail::Float4)));
+    policy.set_scratch_size(0, Kokkos::PerTeam(bytes_fields + bytes_flux + bytes_geom + bytes_tab + bytes_idx +
+                                               2 * alignof(detail::Float4)));
 
     Kokkos::parallel_for(
         "Solver Element Contribution Tti Team", policy, KOKKOS_LAMBDA(const TeamMember& team) {

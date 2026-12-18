@@ -1669,9 +1669,9 @@ PROXY_HOST_DEVICE void Qk_Hexahedron_Lagrange_GaussLobatto<GL_BASIS>::computeEla
     return invert3x3(J_inv);
   };
   if (basis_tab != nullptr)
-    elasticStiffnessSumFactTeamImpl<true,true>(team, geom_at, u_local, f_local, F, func1, basis_tab);
+    elasticStiffnessSumFactTeamImpl<true, true>(team, geom_at, u_local, f_local, F, func1, basis_tab);
   else
-    elasticStiffnessSumFactTeamImpl<false,false>(team, geom_at, u_local, f_local, F, func1, basis_tab);
+    elasticStiffnessSumFactTeamImpl<false, false>(team, geom_at, u_local, f_local, F, func1, basis_tab);
 }
 
 template <typename GL_BASIS>
@@ -1686,9 +1686,9 @@ PROXY_HOST_DEVICE void Qk_Hexahedron_Lagrange_GaussLobatto<GL_BASIS>::computeEla
     return geom[9];
   };
   if (basis_tab != nullptr)
-    elasticStiffnessSumFactTeamImpl<true,true>(team, geom_at, u_local, f_local, F, func1, basis_tab);
+    elasticStiffnessSumFactTeamImpl<true, true>(team, geom_at, u_local, f_local, F, func1, basis_tab);
   else
-    elasticStiffnessSumFactTeamImpl<false,false>(team, geom_at, u_local, f_local, F, func1, basis_tab);
+    elasticStiffnessSumFactTeamImpl<false, false>(team, geom_at, u_local, f_local, F, func1, basis_tab);
 }
 
 template <typename GL_BASIS>
