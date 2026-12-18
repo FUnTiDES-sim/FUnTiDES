@@ -14,6 +14,7 @@
 namespace gradient {
 namespace test {
 
+using test_utils::copyToHost;
 using test_utils::getAt;
 using test_utils::setAt;
 using test_utils::toHost;
@@ -714,6 +715,13 @@ static model::ModelUnstruct<float, int> makeUnstructMeshWithNodalModel(float del
     data.model_theta_node_.view_host()(lDof) = theta;
     data.model_phi_node_.view_host()(lDof) = phi;
   }
+  data.global_node_index_.modify_host();
+  for (dualVectorReal* v :
+       {&data.nodes_coords_x_, &data.nodes_coords_y_, &data.nodes_coords_z_, &data.model_vp_node_, &data.model_vs_node_,
+        &data.model_rho_node_, &data.model_delta_node_, &data.model_epsilon_node_, &data.model_gamma_node_,
+        &data.model_theta_node_, &data.model_phi_node_}) {
+    v->modify_host();
+  }
   return model::ModelUnstruct<float, int>(data);
 }
 
@@ -724,17 +732,29 @@ TYPED_TEST(DifferentiatorElasticNodeUnstructTest, TtiModeOnIsotropicModelEqualsT
                  {this->ux_dt2, this->uy_dt2, this->uz_dt2}, TestFixture::kNumNodes, dt, prev, prevprev);
   // Non-linear fields so that every strain component is non-zero.
   constexpr int dim = TestFixture::kOrder + 1;
+  auto h_ux_fwd = Kokkos::create_mirror_view(this->ux_fwd);
+  auto h_uy_fwd = Kokkos::create_mirror_view(this->uy_fwd);
+  auto h_uz_fwd = Kokkos::create_mirror_view(this->uz_fwd);
+  auto h_ux_adj = Kokkos::create_mirror_view(this->ux_adj);
+  auto h_uy_adj = Kokkos::create_mirror_view(this->uy_adj);
+  auto h_uz_adj = Kokkos::create_mirror_view(this->uz_adj);
   for (int lDof = 0; lDof < TestFixture::kNumNodes; ++lDof) {
     float const x = static_cast<float>(lDof % dim) / TestFixture::kOrder;
     float const y = static_cast<float>((lDof / dim) % dim) / TestFixture::kOrder;
     float const z = static_cast<float>(lDof / (dim * dim)) / TestFixture::kOrder;
-    this->ux_fwd(lDof) = x * y + 0.3f * z;
-    this->uy_fwd(lDof) = y * z - 0.2f * x;
-    this->uz_fwd(lDof) = z * x + 0.5f * y;
-    this->ux_adj(lDof) = 0.4f * y - x * z;
-    this->uy_adj(lDof) = x * x + 0.1f * z;
-    this->uz_adj(lDof) = y * y - 0.6f * x;
+    h_ux_fwd(lDof) = x * y + 0.3f * z;
+    h_uy_fwd(lDof) = y * z - 0.2f * x;
+    h_uz_fwd(lDof) = z * x + 0.5f * y;
+    h_ux_adj(lDof) = 0.4f * y - x * z;
+    h_uy_adj(lDof) = x * x + 0.1f * z;
+    h_uz_adj(lDof) = y * y - 0.6f * x;
   }
+  Kokkos::deep_copy(this->ux_fwd, h_ux_fwd);
+  Kokkos::deep_copy(this->uy_fwd, h_uy_fwd);
+  Kokkos::deep_copy(this->uz_fwd, h_uz_fwd);
+  Kokkos::deep_copy(this->ux_adj, h_ux_adj);
+  Kokkos::deep_copy(this->uy_adj, h_uy_adj);
+  Kokkos::deep_copy(this->uz_adj, h_uz_adj);
   auto mesh = makeUnstructMeshWithNodalModel<TestFixture::kOrder>(0.0f, 0.0f, 0.0f, 40.0f, 25.0f);
   typename TestFixture::DiffNode diff;
   WavefieldViewForwardElastic fwd(this->ux_fwd, this->uy_fwd, this->uz_fwd);
@@ -742,32 +762,34 @@ TYPED_TEST(DifferentiatorElasticNodeUnstructTest, TtiModeOnIsotropicModelEqualsT
 
   GradientDataElastic iso(fwd, bwd, GradientElastic(this->gradRho, this->gradLambda, this->gradMu));
   diff.compute(mesh, iso, dt);
-  std::vector<float> gRho(TestFixture::kNumNodes), gLam(TestFixture::kNumNodes), gMu(TestFixture::kNumNodes);
-  for (int i = 0; i < TestFixture::kNumNodes; ++i) {
-    gRho[i] = this->gradRho(i);
-    gLam[i] = this->gradLambda(i);
-    gMu[i] = this->gradMu(i);
-    this->gradRho(i) = this->gradLambda(i) = this->gradMu(i) = 0.0f;
-  }
+  auto const gRho = copyToHost(this->gradRho);
+  auto const gLam = copyToHost(this->gradLambda);
+  auto const gMu = copyToHost(this->gradMu);
+  Kokkos::deep_copy(this->gradRho, 0.0f);
+  Kokkos::deep_copy(this->gradLambda, 0.0f);
+  Kokkos::deep_copy(this->gradMu, 0.0f);
 
   GradientDataElastic tti(fwd, bwd, GradientElastic(this->gradRho, this->gradLambda, this->gradMu), 0, -1, true);
   diff.compute(mesh, tti, dt);
+  auto const hRho = copyToHost(this->gradRho);
+  auto const hLam = copyToHost(this->gradLambda);
+  auto const hMu = copyToHost(this->gradMu);
 
   float scale = 0.0f;
-  for (int i = 0; i < TestFixture::kNumNodes; ++i) scale = std::fmax(scale, std::fabs(gLam[i]) + std::fabs(gMu[i]));
+  for (int i = 0; i < TestFixture::kNumNodes; ++i) scale = std::fmax(scale, std::fabs(gLam(i)) + std::fabs(gMu(i)));
   ASSERT_GT(scale, 0.0f);
   for (int i = 0; i < TestFixture::kNumNodes; ++i) {
     float const vp = mesh.getModelVpOnNodes(i), vs = mesh.getModelVsOnNodes(i), rho = mesh.getModelRhoOnNodes(i);
-    float const dVp = gLam[i] * 2.0f * rho * vp;
-    float const dVs = gLam[i] * (-4.0f * rho * vs) + gMu[i] * 2.0f * rho * vs;
-    float const dRho = gLam[i] * (vp * vp - 2.0f * vs * vs) + gMu[i] * vs * vs;
+    float const dVp = gLam(i) * 2.0f * rho * vp;
+    float const dVs = gLam(i) * (-4.0f * rho * vs) + gMu(i) * 2.0f * rho * vs;
+    float const dRho = gLam(i) * (vp * vp - 2.0f * vs * vs) + gMu(i) * vs * vs;
     // float32 rounding of terms of size |g| * (rho v) and |g| * v^2; scale guards nodes where they cancel
-    float const mag = std::fabs(gLam[i]) + std::fabs(gMu[i]) + 1e-3f * scale;
-    EXPECT_NEAR(this->gradLambda(i), dVp, 1e-4f * mag * 4.0f * rho * vp) << "node " << i;
-    EXPECT_NEAR(this->gradMu(i), dVs, 1e-4f * mag * 4.0f * rho * vp) << "node " << i;
+    float const mag = std::fabs(gLam(i)) + std::fabs(gMu(i)) + 1e-3f * scale;
+    EXPECT_NEAR(hLam(i), dVp, 1e-4f * mag * 4.0f * rho * vp) << "node " << i;
+    EXPECT_NEAR(hMu(i), dVs, 1e-4f * mag * 4.0f * rho * vp) << "node " << i;
     // gradient 0 keeps the kinetic term; the stiffness rho term is (vp g1 + vs g2) / (2 rho)
-    EXPECT_FLOAT_EQ(this->gradRho(i), gRho[i]) << "node " << i;
-    float const euler = (vp * this->gradLambda(i) + vs * this->gradMu(i)) / (2.0f * rho);
+    EXPECT_FLOAT_EQ(hRho(i), gRho(i)) << "node " << i;
+    float const euler = (vp * hLam(i) + vs * hMu(i)) / (2.0f * rho);
     EXPECT_NEAR(euler, dRho, 1e-4f * mag * vp * vp) << "node " << i;
   }
 }
@@ -777,15 +799,19 @@ TYPED_TEST(DifferentiatorElasticNodeUnstructTest, TtiModeMatchesTensorFiniteDiff
   float const A[3][3] = {{0.7f, -0.2f, 0.35f}, {0.15f, -0.3f, 0.5f}, {-0.45f, 0.25f, 0.45f}};
   float const B[3][3] = {{-0.25f, 0.4f, -0.1f}, {0.2f, 0.6f, 0.3f}, {0.55f, -0.35f, 0.15f}};
   constexpr int dim = TestFixture::kOrder + 1;
-  for (int lDof = 0; lDof < TestFixture::kNumNodes; ++lDof) {
-    float const p[3] = {gll01(TestFixture::kOrder, lDof % dim), gll01(TestFixture::kOrder, (lDof / dim) % dim),
-                        gll01(TestFixture::kOrder, lDof / (dim * dim))};
-    vectorReal const f[3] = {this->ux_fwd, this->uy_fwd, this->uz_fwd};
-    vectorReal const a[3] = {this->ux_adj, this->uy_adj, this->uz_adj};
-    for (int c = 0; c < 3; ++c) {
-      f[c](lDof) = A[c][0] * p[0] + A[c][1] * p[1] + A[c][2] * p[2];
-      a[c](lDof) = B[c][0] * p[0] + B[c][1] * p[1] + B[c][2] * p[2];
+  vectorReal const f[3] = {this->ux_fwd, this->uy_fwd, this->uz_fwd};
+  vectorReal const a[3] = {this->ux_adj, this->uy_adj, this->uz_adj};
+  for (int c = 0; c < 3; ++c) {
+    auto h_f = Kokkos::create_mirror_view(f[c]);
+    auto h_a = Kokkos::create_mirror_view(a[c]);
+    for (int lDof = 0; lDof < TestFixture::kNumNodes; ++lDof) {
+      float const p[3] = {gll01(TestFixture::kOrder, lDof % dim), gll01(TestFixture::kOrder, (lDof / dim) % dim),
+                          gll01(TestFixture::kOrder, lDof / (dim * dim))};
+      h_f(lDof) = A[c][0] * p[0] + A[c][1] * p[1] + A[c][2] * p[2];
+      h_a(lDof) = B[c][0] * p[0] + B[c][1] * p[1] + B[c][2] * p[2];
     }
+    Kokkos::deep_copy(f[c], h_f);
+    Kokkos::deep_copy(a[c], h_a);
   }
   double const ef[6] = {A[0][0], A[1][1], A[2][2], A[1][2] + A[2][1], A[0][2] + A[2][0], A[0][1] + A[1][0]};
   double const ea[6] = {B[0][0], B[1][1], B[2][2], B[1][2] + B[2][1], B[0][2] + B[2][0], B[0][1] + B[1][0]};
