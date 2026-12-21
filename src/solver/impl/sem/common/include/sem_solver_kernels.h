@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdlib>
+#include <type_traits>
 
 #include "Integrals.h"
 #include "elastic_flux.h"
@@ -27,6 +28,19 @@ template <typename, typename = void>
 struct has_z_deformed_sumfact : std::false_type {};
 template <typename T>
 struct has_z_deformed_sumfact<T, std::void_t<typename T::ZDeformedSumFact>> : std::true_type {};
+
+/// @brief True when the default execution space runs on the host CPU.
+///
+/// The C-PML layer has two interchangeable element kernels, and which one wins is a property of
+/// the execution space, not of the integral back-end. When the two execution spaces coincide the
+/// build is a host-only one (Serial, OpenMP, Threads, ...); when they differ the default one is a
+/// device. Measured, order 2, 24^3 elements, one thread per element (flat) against one team per
+/// element: 16 OpenMP cores give 0.004196 s against 0.008161 s per step, so the team split is 1.94x
+/// slower there — its two per-element barriers buy nothing when the threads are already the work
+/// unit; a B300 gives the opposite answer, 53% faster, because the team split raises the occupancy
+/// from about 4.5% of a warp per element.
+constexpr bool is_host_execution_space =
+    std::is_same_v<Kokkos::DefaultExecutionSpace, Kokkos::DefaultHostExecutionSpace>;
 }  // namespace detail
 
 template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES, physicType PHYSICS>

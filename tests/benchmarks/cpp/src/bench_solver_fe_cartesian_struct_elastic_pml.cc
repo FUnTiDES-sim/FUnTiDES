@@ -66,7 +66,7 @@ constexpr int kNDof = (kOrder + 1) * (kOrder + 1) * (kOrder + 1);
 
 using MeshType = model::ModelStruct<float, int, kOrder>;
 using IntType = typename IntegralTypeSelector<kOrder, IntegralType::MAKUTU>::type;
-using SemSolverT = solver::fe::SEMsolverElastic<kOrder, IntType, MeshType, false>;
+using SemSolverT = solver::SEMsolverElastic<kOrder, IntType, MeshType, false>;
 
 struct Params {
   int n_steps = 200;
@@ -185,9 +185,9 @@ int main(int argc, char** argv) {
     Kokkos::deep_copy(rhsElement, h_rhsElement);
     FENCE
 
-    solver::fe::WavefieldElastic wavefield(uxPrev, uxCurr, uyPrev, uyCurr, uzPrev, uzCurr);
-    solver::fe::RhsElastic rhs(rhsTermx, rhsTermy, rhsTermz, rhsElement, rhsWeights);
-    solver::fe::SEMsolverDataElastic data(wavefield, rhs);
+    solver::WavefieldElastic wavefield(uxPrev, uxCurr, uyPrev, uyCurr, uzPrev, uzCurr);
+    solver::RhsElastic rhs(rhsTermx, rhsTermy, rhsTermz, rhsElement, rhsWeights);
+    solver::SEMsolverDataElastic data(wavefield, rhs);
 
     // Deterministic persistent memory footprint (bytes). The PML array sizes
     // are queried from the solver's actual views so the metric tracks the real

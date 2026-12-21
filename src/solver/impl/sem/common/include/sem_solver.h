@@ -284,6 +284,18 @@ class SEMsolver : public Solver {
   void computeElementContributions_Acoustic_TeamZ(const DataType& data);
 
   /**
+   * @brief Team version of the acoustic C-PML stiffness kernel.
+   *
+   * One team per element, the quadrature points split across it (TeamVectorRange), so the
+   * occupancy scales with the team size instead of being one thread per element — the form the
+   * serial sum-factorization kernel takes under C-PML. Elements outside the layer use the
+   * unstretched team kernel. Only the tensorial back-end provides these kernels; the flag
+   * overloads in computeElementContributions_Acoustic() fall back to the flat kernel for the
+   * other back-ends.
+   */
+  void computeElementContributions_Acoustic_TeamPml(const DataType& data);
+
+  /**
    * @brief Checks whether every element keeps its xi and eta edges parallel to x and y, and if
    * so builds the tables read by computeElementContributions_Acoustic_FlatZ() and
    * computeElementContributions_Tti_TeamZ().
