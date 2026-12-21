@@ -238,3 +238,197 @@ grad_buoyancy_smooth = grad_buoyancy / nodal_volume
 | Raw `gradKappa[I]` | $\Omega_I \cdot K^\kappa(x_I)$ | Output of `DifferentiatorAcoustic` |
 | Raw `gradBuoyancy[I]` | $\Omega_I \cdot K^b(x_I)$ | Output of `DifferentiatorAcoustic` |
 | Smooth kernel | $K^\kappa(x_I) = G^\kappa_I / \Omega_I$ | Input to line search / model update |
+
+---
+
+## 7. Convolutional PML (C-PML) Absorbing Layer
+
+The sponge layer of §2 is a *non-matched* absorber: it multiplies the field by a taper
+$1/(1+\sigma)$ and reflects a fraction of the incident energy back into the domain. The
+Convolutional PML (C-PML) replaces it with a *matched* absorbing layer that, for a plane
+wave at normal incidence, is reflectionless at the interior interface and attenuates
+exponentially inside the layer.
+
+### 7.1 Stretched-coordinate formulation
+
+In the PML layer the spatial derivative in direction $i$ is replaced by the stretched
+derivative
+
+$$s_i = \kappa_i + \frac{d_i}{\alpha_i + i\omega}, \qquad \frac{\partial}{\partial x_i} \to \frac{1}{s_i}\frac{\partial}{\partial x_i}$$
+
+with $\kappa_i$ the coordinate-stretching factor, $d_i$ the damping profile and $\alpha_i$
+the frequency-shift parameter. The second-order acoustic equation inside the layer
+becomes
+
+$$\frac{1}{\kappa}\frac{\partial^2 p}{\partial t^2} = \nabla \cdot \left(\frac{1}{\rho}\,\widetilde{\nabla p}\right)$$
+
+where the stretched gradient is written in terms of a memory variable $\psi_i$
+(Komatitsch & Martin 2007):
+
+$$\widetilde{\nabla p}_i = \frac{1}{\kappa_i}\frac{\partial p}{\partial x_i} - \frac{1}{\kappa_i}\psi_i, \qquad
+\frac{\partial \psi_i}{\partial t} + \left(\alpha_i + \frac{d_i}{\kappa_i}\right)\psi_i = \frac{d_i}{\kappa_i}\frac{\partial p}{\partial x_i}$$
+
+The memory variables are advanced with the exact first-order convolution
+(Wang, Lee & Teixeira 2006, eq. 21):
+
+$$\psi_i^{n+1} = c^0_i\,\psi_i^n + c^1_i\left(\frac{\partial p}{\partial x_i}\right)^n, \qquad
+c^0_i = e^{-(\alpha_i + d_i/\kappa_i)\,dt}, \qquad
+c^1_i = \frac{d_i/\kappa_i}{\alpha_i + d_i/\kappa_i}\left(1 - c^0_i\right)$$
+
+The weak form is obtained by multiplying by a test function $v$ and integrating by
+parts. The implemented kernel uses the **two-sided** (weighted) form: both the trial
+gradient and the divergence of the test function are stretched,
+
+$$\int_\Omega \frac{1}{\kappa}\frac{\partial^2 p}{\partial t^2}\,v\,d\Omega
+\;+\; \int_\Omega \left(\frac{1}{\kappa}\nabla v\right)\cdot\left(\frac{1}{\kappa}\,\widetilde{\nabla p}\right)d\Omega = 0$$
+
+The divergence stretch introduces a second memory variable $\chi_i$ per direction,
+advanced by the same convolution as $\psi_i$ but driven by the flux divergence
+$\partial_i G_i$ (the reference divergence of the assembled flux $G = w\,\alpha\,\det
+J\,J^{-1}\widetilde{\nabla p}$) instead of the pressure gradient. Both memory variables
+are used at their *current* time level in the stretched quantities and advanced to the
+next level afterwards, so the force at step $n$ uses $\psi^n,\chi^n$ — the standard
+C-PML timing. Note that the $\frac{1}{\kappa}$ factor on the mass term is *not*
+applied in the implementation (see §7.3); the stiffness operator is stretched on both
+sides. This two-sided (weighted) form is a valid C-PML variant for the second-order
+form — note that the canonical reference implementation (SPECFEM3D, Komatitsch et al.)
+stretches only the trial gradient and leaves the divergence unstretched; both absorb,
+and the two-sided form is what the sum-factorization kernel computes here.
+
+### 7.2 Profiles
+
+With $\delta$ the distance from the inner edge of the layer and $L$ its thickness, the
+profiles are (Komatitsch & Martin 2007):
+
+$$d_i(\delta) = d_{\max}\left(\frac{\delta}{L}\right)^N, \qquad
+\kappa_i(\delta) = 1 + (\kappa_{\max}-1)\left(\frac{\delta}{L}\right)^N, \qquad
+\alpha_i(\delta) = \alpha_{\max}\left(1 - \frac{\delta}{L}\right)^N$$
+
+$$d_{\max} = -\frac{(N+1)\,v_p}{2L}\,\ln R$$
+
+where $R$ is the target reflection coefficient, $N$ the profile exponent (default 2,
+quadratic), $v_p$ the local P velocity, $\kappa_{\max}$ the maximum coordinate stretch
+(default 1 = none) and $\alpha_{\max}$ the maximum frequency shift (default 0).
+
+### 7.3 Implementation notes
+
+- **Kernel.** `computeStiffnessTermSumFactPML` (both the makutu and tensorial backends)
+  computes the reference gradient, the physical gradient $\nabla p = J^{-T}\nabla_\xi p$,
+  builds the stretched gradient and assembles the flux
+  $G = w\,\alpha\,\det J\,J^{-1}\widetilde{\nabla p}$ followed by the stretched
+  divergence. The memory variables are advanced *inside* the stiffness kernel, so no
+  separate memory-variable pass is needed.
+- **Two-sided stretching.** Both the trial gradient and the divergence of the test
+  function are stretched, each with its own memory variable:
+  $$\widetilde{\nabla p}_i = \frac{1}{\kappa_i}\left(\frac{\partial p}{\partial x_i} - \psi_i\right), \qquad
+  \widetilde{\mathrm{div}}_i = \frac{1}{\kappa_i}\left(\partial_i G_i - \chi_i\right)$$
+  with $\psi_i$ (gradient memory) and $\chi_i$ (divergence memory) advanced by the same
+  first-order convolution,
+  $$\psi_i^{n+1} = c^0_i\,\psi_i^n + c^1_i\left(\frac{\partial p}{\partial x_i}\right)^n, \qquad
+  \chi_i^{n+1} = c^0_i\,\chi_i^n + c^1_i\left(\partial_i G_i\right)^n$$
+  Both are used at their *current* time level in the stretched quantities and advanced
+  to the next level afterwards, so the force at step $n$ uses $\psi^n,\chi^n$ — the
+  standard C-PML timing. With a zero profile ($d=0$, $\kappa=1$) $\psi_i$ and $\chi_i$
+  stay zero and the stretched quantities equal the unstretched ones, so the PML kernel
+  reduces exactly to `computeStiffnessTermSumFact`. This is the consistency test oracle.
+- **Mass term.** The mass matrix is *not* stretched: the $\frac{1}{\kappa}$ factor on
+  $\partial^2 p/\partial t^2$ in §7.1 is not applied in `computeMassTerm`. The
+  implemented PML therefore stretches only the stiffness operator (both gradients),
+  a valid C-PML variant; the mass stretch is a higher-order correction that is not
+  needed for the absorbing behaviour.
+- **Storage.** Coefficients are stored per node (`pmlCoefficients_`, 9 floats/node:
+  $\kappa,c^0,c^1$ per direction; $d$, $\alpha$ and $c^2$ are consumed when
+  $c^0,c^1$ are built and never read back). The memory variables are stored per element
+  per GLL point (`pmlMemoryVariables_`, $6\times(r+1)^3$ per element: $\psi$ and $\chi$,
+  3 components each) because the gradient is element-local — a per-node storage would
+  race on shared nodes. The array is compacted to PML elements, indexed through
+  `pmlMemIndex_`.
+- **Interaction with other boundaries.** In the PML region the sponge taper is set to 1
+  (no double absorption) and the first-order absorbing BC of §2 is disabled (the PML
+  replaces it). The free-surface condition is unaffected.
+- **GEMM path.** The tensorial GEMM path precomputes $W = w\,\alpha\,B$, which is only
+  valid for the unstretched operator. When the PML is enabled, the acoustic contribution
+  is routed through the sum-factorization (Flat) kernel instead.
+- **Adjoint mode.** The memory variables are advanced by the forward convolution inside
+  the stiffness kernel. In backward/adjoint mode (`updateFieldsBackward`) the same kernel
+  runs, but the convolution is not time-reversed, so the PML is not strictly
+  adjoint-consistent there. Forward-mode PML absorption is unaffected.
+
+### 7.4 Configuration API
+
+The PML is configured through the solver API, before `computeFEInit()`:
+
+```cpp
+solver.setPML(pml_size, /*profile=*/2.0f, /*reflection=*/1e-3f,
+              /*alpha_max=*/0.0f, /*kappa_max=*/1.0f, /*dt=*/dt);
+```
+
+`pml_size` is the PML thickness in each direction, in metres; a zero thickness in a
+direction disables the PML there. `dt` must be larger than zero for a non-trivial
+profile: with `dt = 0` the coefficients keep the identity values
+($c^0 = 1$, $c^1 = 0$) and the PML is inert. The former command-line options
+(`--pml-size`, `--pml-profile`, …) belonged to the standalone executable that the
+library transformation removed; only the API remains.
+
+The PML is implemented for the acoustic and elastic physics, and enabled on both from
+the same call. For acousto-elastic simulations the arguments are ignored.
+
+### 7.5 Elastic C-PML
+
+The elastic wave equation in second-order displacement form,
+
+$$\rho\,\frac{\partial^2 u_s}{\partial t^2} = \frac{\partial \sigma_{is}}{\partial x_i}, \qquad
+\sigma_{is} = C_{iskt}\,\frac{\partial u_t}{\partial x_k},$$
+
+is solved in the PML layer with the same stretched-coordinate substitution
+$\partial/\partial x_i \to (1/s_i)\,\partial/\partial x_i$ as the acoustic case (§7.1).
+The two-sided form generalises to the tensor trial field: the physical displacement
+gradient $H_{kt} = \partial u_t/\partial x_k$ is stretched per direction *and* per
+component,
+
+$$\widetilde{H}_{kt} = \frac{1}{\kappa_k}\left(H_{kt} - \psi_{kt}\right), \qquad
+\frac{\partial \psi_{kt}}{\partial t} + \left(\alpha_k + \frac{d_k}{\kappa_k}\right)\psi_{kt}
+= \frac{d_k}{\kappa_k}\,H_{kt},$$
+
+so the gradient stretch needs **9 memory variables** $\psi_{kt}$ (3 directions × 3
+components). The divergence of the test function is stretched per direction and per
+force component (the elastic flux is a vector over force components), needing another
+**9 memory variables** $\chi_{jf}$:
+
+$$\widetilde{\mathrm{div}}_{jf} = \frac{1}{\kappa_j}\left(\partial_j G_{jf} - \chi_{jf}\right), \qquad
+\chi_{jf}^{n+1} = c^0_j\,\chi_{jf}^n + c^1_j\left(\partial_j G_{jf}\right)^n.$$
+
+Both memory-variable families are advanced by the same first-order convolution
+(Wang, Lee & Teixeira 2006, eq. 21) as the acoustic case, used at their current time
+level and advanced afterwards (standard C-PML timing). The elastic C-PML therefore
+stores **18 memory variables per GLL point per element** (`pmlMemoryVariables_`,
+$18\times(r+1)^3$), versus 6 for the acoustic PML.
+
+Implementation notes:
+
+- **Kernel.** `computeElasticStiffnessSumFactPML` (makutu backend) mirrors
+  `computeElasticStiffnessSumFact`: it computes the reference gradient
+  $\partial u_s/\partial \xi_r$, inverts the Jacobian, builds the physical gradient
+  $H = J^{-1}\,\partial u/\partial \xi$, stretches it with $\psi$, calls the
+  constitutive callback with the stretched gradient (the `elasticFlux*FromH` variants
+  of `elastic_flux.h`), and applies the stretched divergence with $\chi$. The memory
+  variables are advanced inside the kernel. With a zero profile ($\psi=\chi=0$,
+  $\kappa=1$) the kernel reduces exactly to `computeElasticStiffnessSumFact` — the
+  consistency test oracle.
+- **Flux refactor.** `elasticFluxIso/Vti/Tti` are split into a "stress from physical
+  gradient" step (`elasticFluxIsoFromH/VtiFromH/TtiFromH`) and the reference-to-physical
+  gradient conversion; the PML path passes the stretched gradient directly to the
+  `FromH` variants.
+- **Order support.** The elastic C-PML exists only in the sum-factorization (Flat)
+  kernel. An enabled PML overrides the order-based dispatch and routes the elastic
+  contribution through that kernel at every order, and a warning is printed above
+  `kMaxOrderForFlatElastic` (= 1), the highest order at which the flat kernel was
+  actually measured. (The acoustic PML works at all orders because the acoustic Flat
+  kernel exists at all orders.)
+- **Interaction with other boundaries.** As for acoustic, the sponge taper is set to 1
+  and the first-order absorbing BC is disabled in the PML region; the free-surface
+  condition is unaffected. The GEMM path is not used when the PML is enabled (the
+  precomputed $W = w\,\alpha\,B$ is only valid for the unstretched operator).
+- **Adjoint mode.** As for acoustic, the convolution is not time-reversed in backward
+  mode, so the PML is not strictly adjoint-consistent there; forward-mode absorption is
+  unaffected.

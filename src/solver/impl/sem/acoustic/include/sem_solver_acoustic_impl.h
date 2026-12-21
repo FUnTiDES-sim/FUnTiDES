@@ -148,13 +148,29 @@ template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_O
 void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::computeElementContributions_Acoustic(
     const DataType& data) {
   if constexpr (detail::has_team_gemm<INTEGRAL_TYPE>::value) {
-    computeElementContributions_Acoustic_Gemm(data);
+    // The C-PML path needs the per-GLL-point memory variables and stretched
+    // gradient, so it cannot use the GEMM kernel: W = w·alpha·B is only valid
+    // for the unstretched operator. It takes a sum-factorization kernel, and
+    // which of the two is the faster one depends on the execution space — see
+    // detail::is_host_execution_space: one thread per element on a CPU, one team
+    // per element on a device, where the flat kernel leaves about 4.5% of a warp
+    // busy per element.
+    if (!pmlEnabled_) {
+      computeElementContributions_Acoustic_Gemm(data);
+    } else if constexpr (detail::is_host_execution_space) {
+      computeElementContributions_Acoustic_Flat(data);
+    } else {
+      computeElementContributions_Acoustic_TeamPml(data);
+    }
   } else {
+    // Same constraint for the z-deformed team kernel: it has no C-PML variant.
     if constexpr (detail::has_z_deformed_sumfact<INTEGRAL_TYPE>::value) {
-      prepareZDeformedGeometry();
-      if (zDeformedEnabled_) {
-        computeElementContributions_Acoustic_TeamZ(data);
-        return;
+      if (!pmlEnabled_) {
+        prepareZDeformedGeometry();
+        if (zDeformedEnabled_) {
+          computeElementContributions_Acoustic_TeamZ(data);
+          return;
+        }
       }
     }
     computeElementContributions_Acoustic_Flat(data);
@@ -432,6 +448,13 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
     local_workVectorsGlobal[f] = workVectorsGlobal_[f];
   }
 
+  // C-PML state captured by value (device copies of the Views).
+  bool const pml_enabled = pmlEnabled_;
+  auto pml_coeff = pmlCoefficients_;
+  auto pml_mem = pmlMemoryVariables_;
+  auto pml_elem_mask = pmlElementMask_;
+  auto pml_mem_index = pmlMemIndex_;
+
   using Policy = Kokkos::RangePolicy<Kokkos::LaunchBounds<LaunchMaxThreadsPerBlock, LaunchMinBlocksPerSM>>;
 
   Kokkos::parallel_for(
@@ -470,16 +493,42 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
           inv_density = 1.0f / mesh_local.getModelRhoOnElement(elementNumber);
         }
 
-        INTEGRAL_TYPE::computeStiffnessTermSumFact(
-            cornerCoords, localFields[0], localWork[0], [&](const int qa, const int qb, const int qc) -> real_t {
-              if constexpr (IS_MODEL_ON_NODES) {
-                int const gIndex = mesh_local.globalNodeIndex(elementNumber, qa, qb, qc);
-                return 1.0f / mesh_local.getModelRhoOnNodes(gIndex);
-              } else {
-                return inv_density;
-              }
-            });
+        auto get_alpha = [&](const int qa, const int qb, const int qc) -> real_t {
+          if constexpr (IS_MODEL_ON_NODES) {
+            int const gIndex = mesh_local.globalNodeIndex(elementNumber, qa, qb, qc);
+            return 1.0f / mesh_local.getModelRhoOnNodes(gIndex);
+          } else {
+            return inv_density;
+          }
+        };
 
+        if (pml_enabled && pml_elem_mask(elementNumber) == 1) {
+          // C-PML path: load the per-element memory variables (psi for the
+          // trial gradient, chi for the divergence), advance them in place
+          // inside the kernel, and store them back. The memory array is
+          // compacted to PML elements, so index it through pml_mem_index.
+          int const mem_row = pml_mem_index(elementNumber);
+          float mem_local[6][kPointsPerElement];
+          for (int j = 0; j < 6; ++j)
+            for (int q = 0; q < kPointsPerElement; ++q) mem_local[j][q] = pml_mem(mem_row, j * kPointsPerElement + q);
+
+          INTEGRAL_TYPE::computeStiffnessTermSumFactPML(
+              cornerCoords, localFields[0], localWork[0], mem_local, get_alpha,
+              [&](const int qa, const int qb, const int qc, real_t (&kappa)[3], real_t (&coef0)[3],
+                  real_t (&coef1)[3]) {
+                int const gIndex = mesh_local.globalNodeIndex(elementNumber, qa, qb, qc);
+                for (int j = 0; j < 3; ++j) {
+                  kappa[j] = pml_coeff(gIndex, j);
+                  coef0[j] = pml_coeff(gIndex, 3 + j);
+                  coef1[j] = pml_coeff(gIndex, 6 + j);
+                }
+              });
+
+          for (int j = 0; j < 6; ++j)
+            for (int q = 0; q < kPointsPerElement; ++q) pml_mem(mem_row, j * kPointsPerElement + q) = mem_local[j][q];
+        } else {
+          INTEGRAL_TYPE::computeStiffnessTermSumFact(cornerCoords, localFields[0], localWork[0], get_alpha);
+        }
         for (int k = 0; k < dim; ++k) {
           for (int j = 0; j < dim; ++j) {
             for (int i = 0; i < dim; ++i) {
@@ -492,6 +541,139 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
           }
         }
       });
+}
+
+template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES, physicType PHYSICS>
+void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::computeElementContributions_Acoustic_TeamPml(
+    const DataType& data) {
+  if constexpr (PHYSICS != utils::enums::physicType::kAcoustic || !detail::has_team_gemm<INTEGRAL_TYPE>::value) {
+    throw std::runtime_error("computeElementContributions_Acoustic_TeamPml: needs the tensorial acoustic back-end.");
+  } else {
+    // One team per element, the kPointsPerElement quadrature points split across it, so the
+    // occupancy follows the team size instead of being one thread per element.
+    using ExecSpace = Kokkos::DefaultExecutionSpace;
+    using TeamPolicyType = Kokkos::TeamPolicy<ExecSpace>;
+    using TeamMember = typename TeamPolicyType::member_type;
+    using ScratchView2D = Kokkos::View<float**, Kokkos::LayoutRight, ExecSpace::scratch_memory_space,
+                                       Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
+
+    constexpr int dim = ORDER + 1;
+    constexpr int pointsPerElem = kPointsPerElement;
+
+    auto mesh_local = m_mesh;
+    bool const list_on = m_list_mode_;
+    auto list_local = m_elem_list_;
+    int const n_iter = list_on ? m_n_elem_list_ : mesh_local.getNumberOfElements();
+
+    std::array<std::remove_reference_t<decltype(workVectorsGlobal_[0])>, kNumFields> local_workVectorsGlobal;
+    for (int f = 0; f < kNumFields; ++f) {
+      local_workVectorsGlobal[f] = workVectorsGlobal_[f];
+    }
+
+    // C-PML state captured by value (device copies of the Views).
+    bool const pml_enabled = pmlEnabled_;
+    auto pml_coeff = pmlCoefficients_;
+    auto pml_mem = pmlMemoryVariables_;
+    auto pml_elem_mask = pmlElementMask_;
+    auto pml_mem_index = pmlMemIndex_;
+
+    TeamPolicyType policy(n_iter, Kokkos::AUTO);
+    size_t const bytes_fields = ScratchView2D::shmem_size(kNumFields, pointsPerElem) * 2;
+    size_t const bytes_mem = ScratchView2D::shmem_size(6, pointsPerElem);
+    size_t const bytes_g = ScratchView2D::shmem_size(3, pointsPerElem);
+    policy.set_scratch_size(0, Kokkos::PerTeam(bytes_fields + bytes_mem + bytes_g));
+
+    Kokkos::parallel_for(
+        "Solver Element Contribution Acoustic TeamPml", policy, KOKKOS_LAMBDA(const TeamMember& team) {
+          int const _loop_idx = team.league_rank();
+          int const elementNumber = list_on ? list_local[_loop_idx] : _loop_idx;
+
+          ScratchView2D localFields(team.team_scratch(0), kNumFields, pointsPerElem);
+          ScratchView2D localWork(team.team_scratch(0), kNumFields, pointsPerElem);
+          ScratchView2D mem_local(team.team_scratch(0), 6, pointsPerElem);
+          ScratchView2D G(team.team_scratch(0), 3, pointsPerElem);
+
+          // Load the fields into the team scratch.
+          Kokkos::parallel_for(Kokkos::TeamThreadRange(team, pointsPerElem), [&](const int localIdx) {
+            int const i = localIdx % dim;
+            int const j = (localIdx / dim) % dim;
+            int const k = localIdx / (dim * dim);
+            int const globalIdx = mesh_local.globalNodeIndex(elementNumber, i, j, k);
+            for (int f = 0; f < kNumFields; ++f) {
+              localFields(f, localIdx) = data.getCurrentField(f)(globalIdx);
+              localWork(f, localIdx) = 0.0f;
+            }
+          });
+          team.team_barrier();
+
+          float cornerCoords[8][3];
+          {
+            auto const eIdx = mesh_local.elementIndex(elementNumber);
+            int I = 0;
+            for (int kv = 0; kv < 2; ++kv)
+              for (int jv = 0; jv < 2; ++jv)
+                for (int iv = 0; iv < 2; ++iv)
+                  mesh_local.vertexCoords(mesh_local.globalVertexIndex(eIdx, iv, jv, kv), cornerCoords[I++]);
+          }
+
+          real_t inv_density = 0.0f;
+          if constexpr (!IS_MODEL_ON_NODES) {
+            inv_density = 1.0f / mesh_local.getModelRhoOnElement(elementNumber);
+          }
+
+          auto get_alpha = [&](const int qa, const int qb, const int qc) -> real_t {
+            if constexpr (IS_MODEL_ON_NODES) {
+              int const gIndex = mesh_local.globalNodeIndex(elementNumber, qa, qb, qc);
+              return 1.0f / mesh_local.getModelRhoOnNodes(gIndex);
+            } else {
+              return inv_density;
+            }
+          };
+
+          if (pml_enabled && pml_elem_mask(elementNumber) == 1) {
+            // Memory variables of the element, laid out as mem_local[j * pointsPerElem + q]; the
+            // array is compacted to the PML elements, so index it through pml_mem_index.
+            int const mem_row = pml_mem_index(elementNumber);
+            Kokkos::parallel_for(Kokkos::TeamThreadRange(team, 6 * pointsPerElem), [&](const int idx) {
+              mem_local(idx / pointsPerElem, idx % pointsPerElem) = pml_mem(mem_row, idx);
+            });
+            team.team_barrier();
+
+            INTEGRAL_TYPE::computeStiffnessTermSumFactPMLTeam(
+                team, cornerCoords, &localFields(0, 0), &localWork(0, 0), &mem_local(0, 0), &G(0, 0), &G(1, 0),
+                &G(2, 0), get_alpha,
+                [&](const int qa, const int qb, const int qc, real_t (&kappa)[3], real_t (&coef0)[3],
+                    real_t (&coef1)[3]) {
+                  int const gIndex = mesh_local.globalNodeIndex(elementNumber, qa, qb, qc);
+                  for (int j = 0; j < 3; ++j) {
+                    kappa[j] = pml_coeff(gIndex, j);
+                    coef0[j] = pml_coeff(gIndex, 3 + j);
+                    coef1[j] = pml_coeff(gIndex, 6 + j);
+                  }
+                });
+
+            // Store the advanced memory variables back.
+            Kokkos::parallel_for(Kokkos::TeamThreadRange(team, 6 * pointsPerElem), [&](const int idx) {
+              pml_mem(mem_row, idx) = mem_local(idx / pointsPerElem, idx % pointsPerElem);
+            });
+            team.team_barrier();
+          } else {
+            INTEGRAL_TYPE::computeStiffnessTermSumFactTeam(team, cornerCoords, &localFields(0, 0), &localWork(0, 0),
+                                                           &G(0, 0), &G(1, 0), &G(2, 0), get_alpha);
+          }
+
+          // Scatter to the global work vectors with atomics.
+          Kokkos::parallel_for(Kokkos::TeamThreadRange(team, pointsPerElem), [&](const int localIdx) {
+            int const i = localIdx % dim;
+            int const j = (localIdx / dim) % dim;
+            int const k = localIdx / (dim * dim);
+            int const globalIdx = mesh_local.globalNodeIndex(elementNumber, i, j, k);
+            for (int f = 0; f < kNumFields; ++f) {
+              ATOMICADD(local_workVectorsGlobal[f][globalIdx], localWork(f, localIdx));
+            }
+          });
+        });
+  }
 }
 
 template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES, physicType PHYSICS>

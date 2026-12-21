@@ -14,6 +14,7 @@
 #include "physics_traits.h"
 #include "physics_traits_acoustic.h"
 #include "physics_traits_elastic.h"
+#include "pml_coefficients.h"
 #include "sem_enums.h"
 #include "sem_solver_data.h"
 #include "solver.h"
@@ -66,6 +67,17 @@ class SEMsolver : public Solver {
   static constexpr int kNumFields = Traits::WavefieldType::kNumFields;  ///< Wavefield components.
   static constexpr int kNumRhs = Traits::RhsType::kNumRhsComponents;    ///< Source components.
 
+  /**
+   * @brief Highest order still served by the one-thread-per-element kernels.
+   *
+   * The team kernels give a whole warp to an element's kPointsPerElement
+   * quadrature points, so at order 1 (8 points) most of the warp idles at the
+   * barriers while the flat kernel keeps every thread busy on its own element.
+   * The crossover is hardware-dependent; re-measure it when moving to another
+   * GPU.
+   */
+  static constexpr int kMaxOrderForFlatElastic = 1;
+
   SEMsolver() = default;
   ~SEMsolver() = default;
 
@@ -79,6 +91,13 @@ class SEMsolver : public Solver {
   /// @return Device copy of the sponge taper coefficients (a view sharing the solver's memory).
   /// @todo VERIFY: size and indexing of the taper vector (per node?).
   vectorReal getSpongeTaperCoeff() const { return spongeTaperCoeff_.view_device(); }
+
+  // C-PML diagnostic accessors (tests only).
+  bool isPmlEnabled() const override { return pmlEnabled_; }
+  const arrayReal& getPmlCoefficients() const override { return pmlCoefficients_; }
+  const vectorInt& getPmlNodeIndex() const override { return pmlNodeIndex_; }
+  const vectorInt& getPmlElementMask() const override { return pmlElementMask_; }
+  const arrayReal& getPmlMemoryVariables() const override { return pmlMemoryVariables_; }
 
   vectorReal& getForceVector(int c) override { return workVectorsGlobal_[c]; }
 
@@ -112,6 +131,9 @@ class SEMsolver : public Solver {
   void resetGlobalVectors(int numNodes) override;
   void computeGlobalMassMatrix() override;
   void computeDampingMatrix() override;
+  /// @brief Allocate and fill the C-PML coefficient / memory-variable arrays.
+  /// Called from computeFEInit() when pmlEnabled_. Requires pml_dt_ to be set.
+  void setupPML();
 
   /**
    * @brief Assemble the mass matrix over the elements carrying a given tag.
@@ -262,6 +284,18 @@ class SEMsolver : public Solver {
   void computeElementContributions_Acoustic_TeamZ(const DataType& data);
 
   /**
+   * @brief Team version of the acoustic C-PML stiffness kernel.
+   *
+   * One team per element, the quadrature points split across it (TeamVectorRange), so the
+   * occupancy scales with the team size instead of being one thread per element — the form the
+   * serial sum-factorization kernel takes under C-PML. Elements outside the layer use the
+   * unstretched team kernel. Only the tensorial back-end provides these kernels; the flag
+   * overloads in computeElementContributions_Acoustic() fall back to the flat kernel for the
+   * other back-ends.
+   */
+  void computeElementContributions_Acoustic_TeamPml(const DataType& data);
+
+  /**
    * @brief Checks whether every element keeps its xi and eta edges parallel to x and y, and if
    * so builds the tables read by computeElementContributions_Acoustic_FlatZ() and
    * computeElementContributions_Tti_TeamZ().
@@ -284,16 +318,6 @@ class SEMsolver : public Solver {
    * @return Device pointer to zDeformedInvRhoNodes_.
    */
   float const* zDeformedInvRhoNodeTable();
-
-  /**
-   * @brief Highest order still served by the one-thread-per-element kernels.
-   *
-   * The team kernels give a whole warp to the kPointsPerElement quadrature points of an
-   * element, so at order 1 (8 points) most of the warp idles at the barriers while the flat
-   * kernel keeps every thread busy on its own element. The crossover is hardware-dependent;
-   * re-measure it when moving to another GPU.
-   */
-  static constexpr int kMaxOrderForFlatElastic = 1;
 
   /// Elastic stiffness assembly per anisotropy type (Iso, Vti, Tti): default, flat and team variants.
   void computeElementContributions_Iso(const DataType& data);
@@ -361,6 +385,46 @@ class SEMsolver : public Solver {
 
   /// Select the anisotropy type used by the elastic stiffness kernels.
   void setAnisotropyType(model::AnisotropyType type) { anisotropyType_ = type; }
+
+  /**
+   * @brief Enable the Convolutional PML (C-PML) absorbing layer.
+   *
+   * Must be called before computeFEInit(). When enabled, the solver replaces
+   * the sponge taper in the PML layer with the C-PML stretched-gradient
+   * formulation (Komatitsch & Martin 2007) for the second-order acoustic and
+   * elastic equations. A zero thickness in a direction disables the PML there.
+   *
+   * @param pml_size  PML thickness in each direction (meters).
+   * @param profile   Profile exponent N (default 2, quadratic).
+   * @param reflection Target reflection coefficient R (default 1e-3).
+   * @param alpha_max Maximum alpha frequency-shift (default 0).
+   * @param kappa_max Maximum kappa coordinate-stretch (default 1).
+   * @param dt        Time step used for the convolution coefficients.
+   *                  Must be > 0 for a non-trivial PML; 0 (default) keeps the
+   *                  identity profile (coef0=1, coef1=0).
+   */
+  void setPML(const std::array<float, 3>& pml_size, float profile = 2.0f, float reflection = 1e-3f,
+              float alpha_max = 0.0f, float kappa_max = 1.0f, float dt = 0.0f) override {
+    if constexpr (PHYSICS == utils::enums::physicType::kAcoustic || PHYSICS == utils::enums::physicType::kElastic) {
+      pmlEnabled_ = (pml_size[0] > 0.0f) || (pml_size[1] > 0.0f) || (pml_size[2] > 0.0f);
+      pml_size_ = pml_size;
+      pml_profile_ = profile;
+      pml_reflection_ = reflection;
+      pml_alpha_max_ = alpha_max;
+      pml_kappa_max_ = kappa_max;
+      pml_dt_ = dt;
+      if constexpr (PHYSICS == utils::enums::physicType::kElastic) {
+        // The elastic C-PML is implemented on the sum-factorization (Flat)
+        // path, which is only instantiated up to kMaxOrderForFlatElastic.
+        // Higher orders use the Team kernel and would silently ignore the PML.
+        if (pmlEnabled_ && ORDER > kMaxOrderForFlatElastic) {
+          std::cerr << "[SEMsolver] Warning: elastic C-PML is only supported for order <= " << kMaxOrderForFlatElastic
+                    << " (requested order " << ORDER << "); the PML will not be applied.\n";
+        }
+      }
+    }
+    // Other physics (acoustoelastic): PML is not implemented, keep pmlEnabled_ = false.
+  }
 
   /**
    * @brief Enable or disable SLS attenuation.
@@ -466,6 +530,39 @@ class SEMsolver : public Solver {
   vectorReal massMatrixGlobal_;      ///< Size numNodes.
   std::array<vectorReal, kNumFields> dampingMatrixGlobal_;  ///< One vector of size numNodes per component.
   std::array<vectorReal, kNumFields> workVectorsGlobal_;    ///< One vector of size numNodes per component.
+
+  // Convolutional PML (C-PML) state. Only active for acoustic physics.
+  bool pmlEnabled_ = false;
+  std::array<float, 3> pml_size_ = {0.0f, 0.0f, 0.0f};
+  float pml_profile_ = 2.0f;
+  float pml_reflection_ = 1e-3f;
+  float pml_alpha_max_ = 0.0f;
+  float pml_kappa_max_ = 1.0f;
+  float pml_dt_ = 0.0f;
+  // Per-node C-PML coefficients, indexed directly by global node.
+  // Row layout: [node][0..2]=d, [3..5]=kappa, [6..8]=alpha,
+  //             [9..11]=coef0, [12..14]=coef1, [15..17]=coef2.
+  // Non-PML nodes hold the identity profile (d=0, kappa=1, coef0=1, coef1=0).
+  arrayReal pmlCoefficients_;
+  // Memory variables per element per GLL point (6 components: 3 gradient psi
+  // + 3 divergence chi), advanced by the convolution update. The gradient and
+  // divergence are element-local, so the memory variables must be stored per
+  // element, NOT per node (shared nodes would otherwise race).
+  // Layout: [e][j*numNodes + q] for component j (0-2 = psi, 3-5 = chi),
+  // GLL point q. Only PML elements carry non-zero memory variables, so the
+  // array is compacted to PML elements: row e is indexed by pmlMemIndex_(e).
+  arrayReal pmlMemoryVariables_;
+  // Per-node PML mask: 1 if the node lies inside the PML layer, else 0.
+  // Used to disable the sponge taper and the first-order boundary damping in
+  // the PML region (the C-PML replaces both).
+  vectorInt pmlNodeIndex_;
+  // Per-element PML mask: 1 if any GLL point of the element lies in the PML.
+  // Used to dispatch PML vs plain stiffness kernels.
+  vectorInt pmlElementMask_;
+  // Element -> compacted row of pmlMemoryVariables_ (sequential index over
+  // PML elements; -1 for non-PML elements). Lets pmlMemoryVariables_ be
+  // allocated for PML elements only instead of all elements.
+  vectorInt pmlMemIndex_;
 
   bool attenuationEnabled_ = false;
   int nSls_ = 0;

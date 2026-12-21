@@ -149,6 +149,13 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
     local_workVectorsGlobal[f] = workVectorsGlobal_[f];
   }
 
+  // C-PML state captured by value (device copies of the Views).
+  bool const pml_enabled = pmlEnabled_;
+  auto pml_coeff = pmlCoefficients_;
+  auto pml_mem = pmlMemoryVariables_;
+  auto pml_elem_mask = pmlElementMask_;
+  auto pml_mem_index = pmlMemIndex_;
+
   Kokkos::parallel_for(
       "Solver Element Contribution Iso Flat",
       Kokkos::RangePolicy<Kokkos::LaunchBounds<LaunchMaxThreadsPerBlock, LaunchMinBlocksPerSM>>(0, n_iter),
@@ -156,6 +163,11 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
         // avoid extended __host__ __device__ lambda cannot first-capture
         // variable in constexpr-if context
         (void)local_workVectorsGlobal;
+        (void)pml_enabled;
+        (void)pml_coeff;
+        (void)pml_mem;
+        (void)pml_elem_mask;
+        (void)pml_mem_index;
 
         int const elementNumber = list_on ? list_local[_loop_idx] : _loop_idx;
 
@@ -196,25 +208,69 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
             lambda_e = rho_e * (vp_e * vp_e - 2.0f * vs_e * vs_e);
           }
 
-          INTEGRAL_TYPE::computeElasticStiffnessSumFact(cornerCoords, localFields, localWork,
-                                                        [&](int qa, int qb, int qc, float const(&J_inv)[3][3],
-                                                            float const(&grad_u_ref)[3][3], float(&flux)[3][3]) {
-                                                          float mu, lambda;
-                                                          if constexpr (IS_MODEL_ON_NODES) {
-                                                            int const gIndex =
-                                                                mesh_local.globalNodeIndex(elementNumber, qa, qb, qc);
-                                                            float const vp = mesh_local.getModelVpOnNodes(gIndex);
-                                                            float const vs = mesh_local.getModelVsOnNodes(gIndex);
-                                                            float const rho = mesh_local.getModelRhoOnNodes(gIndex);
-                                                            mu = rho * vs * vs;
-                                                            lambda = rho * (vp * vp - 2.0f * vs * vs);
-                                                          } else {
-                                                            mu = mu_e;
-                                                            lambda = lambda_e;
-                                                          }
+          auto get_mu_lambda = [&](int qa, int qb, int qc, float& mu, float& lambda) {
+            if constexpr (IS_MODEL_ON_NODES) {
+              int const gIndex = mesh_local.globalNodeIndex(elementNumber, qa, qb, qc);
+              float const vp = mesh_local.getModelVpOnNodes(gIndex);
+              float const vs = mesh_local.getModelVsOnNodes(gIndex);
+              float const rho = mesh_local.getModelRhoOnNodes(gIndex);
+              mu = rho * vs * vs;
+              lambda = rho * (vp * vp - 2.0f * vs * vs);
+            } else {
+              mu = mu_e;
+              lambda = lambda_e;
+            }
+          };
 
-                                                          flux::elasticFluxIso(J_inv, mu, lambda, grad_u_ref, flux);
-                                                        });
+          auto const iso_flux_pml = [&](int qa, int qb, int qc, float const(&J_inv)[3][3], float const(&H_stretched)[3][3],
+                                        float(&flux)[3][3]) {
+            float mu, lambda;
+            get_mu_lambda(qa, qb, qc, mu, lambda);
+            flux::elasticFluxIsoFromH(J_inv, mu, lambda, H_stretched, flux);
+          };
+          auto const get_pml = [&](int qa, int qb, int qc, float (&kappa)[3], float (&coef0)[3], float (&coef1)[3]) {
+            int const gIndex = mesh_local.globalNodeIndex(elementNumber, qa, qb, qc);
+            for (int j = 0; j < 3; ++j) {
+              kappa[j] = pml_coeff(gIndex, j);
+              coef0[j] = pml_coeff(gIndex, 3 + j);
+              coef1[j] = pml_coeff(gIndex, 6 + j);
+            }
+          };
+
+          if (pml_enabled && pml_elem_mask(elementNumber) == 1) {
+            // C-PML path: the kernel reads and advances the memory variables
+            // directly in global memory (each is touched exactly once), so no
+            // per-thread staging buffer is needed. Indexed through the View so
+            // the access is correct under any Kokkos layout.
+            int const mem_row = pml_mem_index(elementNumber);
+            auto get_mem = [&](int row, int q) -> float& { return pml_mem(mem_row, row * kPointsPerElement + q); };
+
+            if constexpr (HasConstantJacobian<MESH_TYPE>::value) {
+              // Constant-Jacobian mesh: build the element geometry once and let
+              // the kernel reuse it instead of rebuilding the Jacobian at every
+              // GLL point.
+              float geom[10];
+              float J_inv[3][3] = {{0}};
+              float const detJ = INTEGRAL_TYPE::invJacobianTransformation(0, 0, 0, cornerCoords, J_inv);
+              for (int a = 0; a < 3; ++a)
+                for (int b = 0; b < 3; ++b) geom[a * 3 + b] = J_inv[a][b];
+              geom[9] = detJ;
+              INTEGRAL_TYPE::computeElasticStiffnessSumFactPMLGeom(geom, localFields, localWork, get_mem, iso_flux_pml,
+                                                                   get_pml);
+            } else {
+              INTEGRAL_TYPE::computeElasticStiffnessSumFactPML(cornerCoords, localFields, localWork, get_mem,
+                                                               iso_flux_pml, get_pml);
+            }
+          } else {
+            INTEGRAL_TYPE::computeElasticStiffnessSumFact(
+                cornerCoords, localFields, localWork,
+                [&](int qa, int qb, int qc, float const(&J_inv)[3][3], float const(&grad_u_ref)[3][3],
+                    float(&flux)[3][3]) {
+                  float mu, lambda;
+                  get_mu_lambda(qa, qb, qc, mu, lambda);
+                  flux::elasticFluxIso(J_inv, mu, lambda, grad_u_ref, flux);
+                });
+          }
 
           for (int i = 0; i < dim; ++i) {
             for (int j = 0; j < dim; ++j) {
@@ -235,10 +291,16 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
 template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES, physicType PHYSICS>
 void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::computeElementContributions_Iso(
     const DataType& data) {
+  // The C-PML kernel exists only on the flat (one thread per element) path, so
+  // an enabled PML overrides the order-based dispatch.
   if constexpr (ORDER <= kMaxOrderForFlatElastic) {
     computeElementContributions_Iso_Flat(data);
   } else {
-    computeElementContributions_Iso_Team(data);
+    if (pmlEnabled_) {
+      computeElementContributions_Iso_Flat(data);
+    } else {
+      computeElementContributions_Iso_Team(data);
+    }
   }
 }
 
@@ -404,6 +466,13 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
     local_workVectorsGlobal[f] = workVectorsGlobal_[f];
   }
 
+  // C-PML state captured by value (device copies of the Views).
+  bool const pml_enabled = pmlEnabled_;
+  auto pml_coeff = pmlCoefficients_;
+  auto pml_mem = pmlMemoryVariables_;
+  auto pml_elem_mask = pmlElementMask_;
+  auto pml_mem_index = pmlMemIndex_;
+
   Kokkos::parallel_for(
       "Solver Element Contribution Vti Flat",
       Kokkos::RangePolicy<Kokkos::LaunchBounds<LaunchMaxThreadsPerBlock, LaunchMinBlocksPerSM>>(0, n_iter),
@@ -411,6 +480,11 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
         // avoid extended __host__ __device__ lambda cannot first-capture
         // variable in constexpr-if context
         (void)local_workVectorsGlobal;
+        (void)pml_enabled;
+        (void)pml_coeff;
+        (void)pml_mem;
+        (void)pml_elem_mask;
+        (void)pml_mem_index;
         int const elementNumber = list_on ? list_local[_loop_idx] : _loop_idx;
 
         int const dim = mesh_local.getOrder() + 1;
@@ -460,39 +534,69 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
             c12_e = c11_e - 2.0f * c66_e;
           }
 
-          INTEGRAL_TYPE::computeElasticStiffnessSumFact(
-              cornerCoords, localFields, localWork,
-              [&](int qa, int qb, int qc, float const(&J_inv)[3][3], float const(&grad_u_ref)[3][3],
-                  float(&flux)[3][3]) {
-                float c11, c12, c13, c33, c44, c66;
-                if constexpr (IS_MODEL_ON_NODES) {
-                  int const gIndex = mesh_local.globalNodeIndex(elementNumber, qa, qb, qc);
-                  float const vp = mesh_local.getModelVpOnNodes(gIndex);
-                  float const vs = mesh_local.getModelVsOnNodes(gIndex);
-                  float const rho = mesh_local.getModelRhoOnNodes(gIndex);
-                  float const delta = mesh_local.getModelDeltaOnNodes(gIndex);
-                  float const epsilon = mesh_local.getModelEpsilonOnNodes(gIndex);
-                  float const gamma = mesh_local.getModelGammaOnNodes(gIndex);
-                  float const rho_vp2 = rho * vp * vp;
-                  float const rho_vs2 = rho * vs * vs;
-                  c33 = rho_vp2;
-                  c44 = rho_vs2;
-                  c11 = rho_vp2 * (1.0f + 2.0f * epsilon);
-                  c66 = rho_vs2 * (1.0f + 2.0f * gamma);
-                  float const vp2_vs2 = vp * vp - vs * vs;
-                  c13 = rho * sqrtf(vp2_vs2 * vp2_vs2 + 2.0f * vp * vp * delta * vp2_vs2) - rho_vs2;
-                  c12 = c11 - 2.0f * c66;
-                } else {
-                  c11 = c11_e;
-                  c12 = c12_e;
-                  c13 = c13_e;
-                  c33 = c33_e;
-                  c44 = c44_e;
-                  c66 = c66_e;
-                }
+          auto get_vti = [&](int qa, int qb, int qc, float& c11, float& c12, float& c13, float& c33, float& c44,
+                             float& c66) {
+            if constexpr (IS_MODEL_ON_NODES) {
+              int const gIndex = mesh_local.globalNodeIndex(elementNumber, qa, qb, qc);
+              float const vp = mesh_local.getModelVpOnNodes(gIndex);
+              float const vs = mesh_local.getModelVsOnNodes(gIndex);
+              float const rho = mesh_local.getModelRhoOnNodes(gIndex);
+              float const delta = mesh_local.getModelDeltaOnNodes(gIndex);
+              float const epsilon = mesh_local.getModelEpsilonOnNodes(gIndex);
+              float const gamma = mesh_local.getModelGammaOnNodes(gIndex);
+              float const rho_vp2 = rho * vp * vp;
+              float const rho_vs2 = rho * vs * vs;
+              c33 = rho_vp2;
+              c44 = rho_vs2;
+              c11 = rho_vp2 * (1.0f + 2.0f * epsilon);
+              c66 = rho_vs2 * (1.0f + 2.0f * gamma);
+              float const vp2_vs2 = vp * vp - vs * vs;
+              c13 = rho * sqrtf(vp2_vs2 * vp2_vs2 + 2.0f * vp * vp * delta * vp2_vs2) - rho_vs2;
+              c12 = c11 - 2.0f * c66;
+            } else {
+              c11 = c11_e;
+              c12 = c12_e;
+              c13 = c13_e;
+              c33 = c33_e;
+              c44 = c44_e;
+              c66 = c66_e;
+            }
+          };
 
-                flux::elasticFluxVti(J_inv, c11, c12, c13, c33, c44, c66, grad_u_ref, flux);
-              });
+          if (pml_enabled && pml_elem_mask(elementNumber) == 1) {
+            // C-PML path: the kernel reads and advances the memory variables
+            // directly in global memory (each is touched exactly once), so no
+            // per-thread staging buffer is needed. Indexed through the View so
+            // the access is correct under any Kokkos layout.
+            int const mem_row = pml_mem_index(elementNumber);
+            auto get_mem = [&](int row, int q) -> float& { return pml_mem(mem_row, row * kPointsPerElement + q); };
+
+            INTEGRAL_TYPE::computeElasticStiffnessSumFactPML(
+                cornerCoords, localFields, localWork, get_mem,
+                [&](int qa, int qb, int qc, float const(&J_inv)[3][3], float const(&H_stretched)[3][3],
+                    float(&flux)[3][3]) {
+                  float c11, c12, c13, c33, c44, c66;
+                  get_vti(qa, qb, qc, c11, c12, c13, c33, c44, c66);
+                  flux::elasticFluxVtiFromH(J_inv, c11, c12, c13, c33, c44, c66, H_stretched, flux);
+                },
+                [&](int qa, int qb, int qc, float (&kappa)[3], float (&coef0)[3], float (&coef1)[3]) {
+                  int const gIndex = mesh_local.globalNodeIndex(elementNumber, qa, qb, qc);
+                  for (int j = 0; j < 3; ++j) {
+                    kappa[j] = pml_coeff(gIndex, j);
+                    coef0[j] = pml_coeff(gIndex, 3 + j);
+                    coef1[j] = pml_coeff(gIndex, 6 + j);
+                  }
+                });
+          } else {
+            INTEGRAL_TYPE::computeElasticStiffnessSumFact(
+                cornerCoords, localFields, localWork,
+                [&](int qa, int qb, int qc, float const(&J_inv)[3][3], float const(&grad_u_ref)[3][3],
+                    float(&flux)[3][3]) {
+                  float c11, c12, c13, c33, c44, c66;
+                  get_vti(qa, qb, qc, c11, c12, c13, c33, c44, c66);
+                  flux::elasticFluxVti(J_inv, c11, c12, c13, c33, c44, c66, grad_u_ref, flux);
+                });
+          }
 
           for (int i = 0; i < dim; ++i) {
             for (int j = 0; j < dim; ++j) {
@@ -513,10 +617,16 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
 template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES, physicType PHYSICS>
 void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::computeElementContributions_Vti(
     const DataType& data) {
+  // The C-PML kernel exists only on the flat (one thread per element) path, so
+  // an enabled PML overrides the order-based dispatch.
   if constexpr (ORDER <= kMaxOrderForFlatElastic) {
     computeElementContributions_Vti_Flat(data);
   } else {
-    computeElementContributions_Vti_Team(data);
+    if (pmlEnabled_) {
+      computeElementContributions_Vti_Flat(data);
+    } else {
+      computeElementContributions_Vti_Team(data);
+    }
   }
 }
 
@@ -727,10 +837,25 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
       local_workVectorsGlobal[f] = workVectorsGlobal_[f];
     }
 
+    // C-PML state captured by value (device copies of the Views).
+    bool const pml_enabled = pmlEnabled_;
+    auto pml_coeff = pmlCoefficients_;
+    auto pml_mem = pmlMemoryVariables_;
+    auto pml_elem_mask = pmlElementMask_;
+    auto pml_mem_index = pmlMemIndex_;
+
     Kokkos::parallel_for(
         "Solver Element Contribution Tti Flat",
         Kokkos::RangePolicy<Kokkos::LaunchBounds<LaunchMaxThreadsPerBlock, LaunchMinBlocksPerSM>>(0, n_iter),
         KOKKOS_LAMBDA(const int _loop_idx) {
+          // avoid extended __host__ __device__ lambda cannot first-capture
+          // variable in constexpr-if context
+          (void)local_workVectorsGlobal;
+          (void)pml_enabled;
+          (void)pml_coeff;
+          (void)pml_mem;
+          (void)pml_elem_mask;
+          (void)pml_mem_index;
           int const elementNumber = list_on ? list_local[_loop_idx] : _loop_idx;
 
           int const dim = mesh_local.getOrder() + 1;
@@ -782,7 +907,38 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
             }
           };
 
-          INTEGRAL_TYPE::computeElasticStiffnessSumFact(cornerCoords, localFields, localWork, ttiFlux);
+          if (pml_enabled && pml_elem_mask(elementNumber) == 1) {
+            // C-PML path: the kernel reads and advances the memory variables
+            // directly in global memory (each is touched exactly once), so no
+            // per-thread staging buffer is needed. Indexed through the View so
+            // the access is correct under any Kokkos layout.
+            int const mem_row = pml_mem_index(elementNumber);
+            auto get_mem = [&](int row, int q) -> float& { return pml_mem(mem_row, row * kPointsPerElement + q); };
+
+            INTEGRAL_TYPE::computeElasticStiffnessSumFactPML(
+                cornerCoords, localFields, localWork, get_mem,
+                [&](int qa, int qb, int qc, float const(&J_inv)[3][3], float const(&H_stretched)[3][3],
+                    float(&flux)[3][3]) {
+                  if constexpr (IS_MODEL_ON_NODES) {
+                    int const gIndex = mesh_local.globalNodeIndex(elementNumber, qa, qb, qc);
+                    float p[flux::kTtiCompactSize];
+                    for (int k = 0; k < flux::kTtiCompactSize; ++k) p[k] = ctti(gIndex, k);
+                    flux::elasticFluxTtiCompactFromH(J_inv, p, H_stretched, flux);
+                  } else {
+                    flux::elasticFluxTtiFromH(J_inv, CTTI, H_stretched, flux);
+                  }
+                },
+                [&](int qa, int qb, int qc, float (&kappa)[3], float (&coef0)[3], float (&coef1)[3]) {
+                  int const gIndex = mesh_local.globalNodeIndex(elementNumber, qa, qb, qc);
+                  for (int j = 0; j < 3; ++j) {
+                    kappa[j] = pml_coeff(gIndex, j);
+                    coef0[j] = pml_coeff(gIndex, 3 + j);
+                    coef1[j] = pml_coeff(gIndex, 6 + j);
+                  }
+                });
+          } else {
+            INTEGRAL_TYPE::computeElasticStiffnessSumFact(cornerCoords, localFields, localWork, ttiFlux);
+          }
 
           for (int i = 0; i < dim; ++i) {
             for (int j = 0; j < dim; ++j) {
@@ -803,10 +959,16 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
 template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES, physicType PHYSICS>
 void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::computeElementContributions_Tti(
     const DataType& data) {
+  // The C-PML kernel exists only on the flat (one thread per element) path, so
+  // an enabled PML overrides the order-based dispatch.
   if constexpr (ORDER <= kMaxOrderForFlatElastic) {
     computeElementContributions_Tti_Flat(data);
   } else {
-    computeElementContributions_Tti_Team(data);
+    if (pmlEnabled_) {
+      computeElementContributions_Tti_Flat(data);
+    } else {
+      computeElementContributions_Tti_Team(data);
+    }
   }
 }
 

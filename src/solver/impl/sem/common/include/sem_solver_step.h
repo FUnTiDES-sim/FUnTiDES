@@ -39,6 +39,10 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
   allocateFEarrays();
   initFEarrays();
 
+  // C-PML setup (allocates coefficient/memory-variable arrays and fills the
+  // per-node profiles). No-op when pmlEnabled_ is false.
+  setupPML();
+
   computeGlobalMassMatrix();
   computeDampingMatrix();
 

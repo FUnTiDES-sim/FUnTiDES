@@ -496,6 +496,48 @@ class Qk_Hexahedron_Lagrange_GaussLobatto {
                                                             real_t (&f_local)[numNodes], FUNC_ALPHA &&get_alpha);
 
   /**
+   * @brief C-PML acoustic stiffness K_PML·p via sum factorization.
+   *
+   * Computes the PML-modified elemental contribution for the second-order
+   * acoustic equation with stretched gradient (Komatitsch & Tromp 2003):
+   *
+   *   (K_PML p)_i = ∫ 1/ρ Σ_j (1/κ_j) ∂_j φ_i (∂_j p − ψ_j)
+   *
+   * where ψ_j are the per-direction gradient memory variables satisfying
+   *
+   *   dψ_j/dt + (α_j + d_j/κ_j) ψ_j = (d_j/κ_j) ∂_j p
+   *
+   * and κ_j is the coordinate-stretching profile. The memory variables are
+   * advanced in place with the first-order convolution (Wang, Lee & Teixeira
+   * 2006, eq. 21):
+   *
+   *   ψ_j^{n+1} = coef0_j ψ_j^n + coef1_j (∂_j p)^n
+   *
+   * using the gradient of the current pressure field, so the kernel both
+   * assembles the stiffness and advances the memory variables to the next
+   * time level. With κ_j = 1 and ψ_j = 0 the kernel reduces exactly to
+   * computeStiffnessTermSumFact.
+   *
+   * @tparam FUNC_ALPHA Callable `real_t(int qa,int qb,int qc)` returning 1/ρ.
+   * @tparam FUNC_PML   Callable
+   *   `void(int qa,int qb,int qc, real_t (&kappa)[3], real_t (&coef0)[3],
+   *   real_t (&coef1)[3])` returning the per-direction stretching κ and the
+   *   convolution coefficients at the GLL point.
+   * @param X 8 corner coordinates of the hexahedral element.
+   * @param p_local       Pressure at element nodes (size numNodes).
+   * @param f_local       Force accumulation buffer (size numNodes), added to.
+   * @param mem_local     Memory variables (6 × numNodes): rows 0-2 = gradient
+   *                      ψ_j, rows 3-5 = divergence χ_j; read as ψ^n/χ^n and
+   *                      written back as ψ^{n+1}/χ^{n+1}.
+   * @param get_alpha     1/ρ callback.
+   * @param get_pml       κ/coef0/coef1 callback.
+   */
+  template <typename FUNC_ALPHA, typename FUNC_PML>
+  PROXY_HOST_DEVICE static void computeStiffnessTermSumFactPML(
+      float const (&X)[8][3], real_t const (&p_local)[numNodes], real_t (&f_local)[numNodes],
+      real_t (&mem_local)[6][numNodes], FUNC_ALPHA &&get_alpha, FUNC_PML &&get_pml);
+
+  /**
    * @brief Inverse Jacobian at (qa, qb, qc) of an element deformed along z only.
    *
    * The element edges along xi and eta stay parallel to x and y, so J is lower
@@ -604,6 +646,73 @@ class Qk_Hexahedron_Lagrange_GaussLobatto {
   PROXY_HOST_DEVICE static void computeElasticStiffnessSumFact(float const (&X)[8][3],
                                                                real_t const (&u_local)[3][numNodes],
                                                                real_t (&f_local)[3][numNodes], FUNC1 &&func1);
+
+  /**
+   * @brief C-PML elastic stiffness via sum factorization.
+   *
+   * Two-sided C-PML generalization of computeElasticStiffnessSumFact for the
+   * second-order elastic equation. The trial field is the displacement tensor
+   * gradient H[k][t] = ∂u_t/∂x_k, so the gradient stretch needs 9 memory
+   * variables (3 directions × 3 components) and the divergence stretch another
+   * 9 (the elastic flux is a vector over force components, so the divergence
+   * memory variable is per direction × component):
+   *
+   *   H_stretched[k][t] = (H[k][t] − ψ[k][t]) / κ_k
+   *   div_stretched[j][f] = (divF[j][f] − χ[j][f]) / κ_j
+   *
+   * with the memory variables advanced by the first-order convolution (Wang,
+   * Lee & Teixeira 2006, eq. 21):
+   *
+   *   ψ[k][t] ← coef0_k ψ[k][t] + coef1_k H[k][t]
+   *   χ[j][f] ← coef0_j χ[j][f] + coef1_j divF[j][f]
+   *
+   * The memory variables are used at their current time level (ψ^n, χ^n) in
+   * the stretched quantities and advanced to n+1 afterwards — the standard
+   * C-PML timing. With a zero profile (ψ=χ=0, κ=1) the kernel reduces exactly
+   * to computeElasticStiffnessSumFact.
+   *
+   * @tparam FUNC1     Constitutive callback with signature
+   *   `void(int qa, int qb, int qc,
+   *         real_t const (&J_inv)[3][3],
+   *         real_t const (&H_stretched)[3][3],
+   *         real_t (&flux)[3][3])`
+   *   where @p H_stretched is the stretched physical gradient
+   *   (H[k][t] − ψ[k][t])/κ_k and @p flux[p][f] the unscaled flux (scaled by
+   *   w·|detJ| inside the kernel). All physics stays in the caller.
+   * @tparam FUNC_PML  Callable
+   *   `void(int qa, int qb, int qc, real_t (&kappa)[3], real_t (&coef0)[3],
+   *   real_t (&coef1)[3])` returning the per-direction stretching κ and the
+   *   convolution coefficients at the GLL point.
+   * @param X          8 corner coordinates of the hexahedral element.
+   * @param u_local    Displacement at element nodes, shape [3][numNodes].
+   * @param f_local    Force accumulation buffer, shape [3][numNodes],
+   *                   accumulated in-place.
+   * @param mem_local  Memory variables (18 × numNodes): rows 0-8 = gradient
+   *                   ψ[k*3+t], rows 9-17 = divergence χ[j*3+f]; read as
+   *                   ψ^n/χ^n and written back as ψ^{n+1}/χ^{n+1}.
+   * @param func1      Constitutive callback (see @tparam FUNC1).
+   * @param get_pml    κ/coef0/coef1 callback (see @tparam FUNC_PML).
+   */
+  template <typename FUNC_MEM, typename FUNC1, typename FUNC_PML>
+  PROXY_HOST_DEVICE static void computeElasticStiffnessSumFactPML(
+      float const (&X)[8][3], real_t const (&u_local)[3][numNodes], real_t (&f_local)[3][numNodes],
+      FUNC_MEM &&get_mem, FUNC1 &&func1, FUNC_PML &&get_pml);
+
+  /**
+   * @brief C-PML elastic stiffness for constant-Jacobian elements.
+   *
+   * Same kernel as computeElasticStiffnessSumFactPML, but the element geometry
+   * (9 inverse-Jacobian entries + determinant) is read from the caller-provided
+   * @p geom buffer instead of being rebuilt per quadrature point. On regular
+   * Cartesian grids (ModelStruct) the Jacobian is identical at every GLL point,
+   * so the per-point rebuild is pure redundancy.
+   *
+   * @param geom  [10] floats: J_inv[a*3+b] then detJ at geom[9].
+   */
+  template <typename FUNC_MEM, typename FUNC1, typename FUNC_PML>
+  PROXY_HOST_DEVICE static void computeElasticStiffnessSumFactPMLGeom(
+      real_t const *geom, real_t const (&u_local)[3][numNodes], real_t (&f_local)[3][numNodes], FUNC_MEM &&get_mem,
+      FUNC1 &&func1, FUNC_PML &&get_pml);
 
   /**
    * @brief computeElasticStiffnessSumFact() computed by a Kokkos team on one
@@ -1279,6 +1388,134 @@ PROXY_HOST_DEVICE void Qk_Hexahedron_Lagrange_GaussLobatto<GL_BASIS>::computeSti
 }
 
 template <typename GL_BASIS>
+template <typename FUNC_ALPHA, typename FUNC_PML>
+PROXY_HOST_DEVICE void Qk_Hexahedron_Lagrange_GaussLobatto<GL_BASIS>::computeStiffnessTermSumFactPML(
+    float const (&X)[8][3], real_t const (&p_local)[numNodes], real_t (&f_local)[numNodes],
+    real_t (&mem_local)[6][numNodes], FUNC_ALPHA &&get_alpha, FUNC_PML &&get_pml) {
+  // Two-sided C-PML weighted stretched fluxes (Komatitsch & Martin 2007):
+  // both the trial gradient and the divergence are stretched,
+  //   grad_p_stretched[j] = (grad_p[j] - psi[j]) / kappa[j]
+  //   div_stretched[j]    = (divF[j] - chi[j]) / kappa[j]
+  // with the memory variables psi (gradient) and chi (divergence) advanced by
+  // the first-order convolution
+  //   psi[j] <- coef0[j] * psi[j] + coef1[j] * grad_p[j]
+  //   chi[j] <- coef0[j] * chi[j] + coef1[j] * divF[j]
+  // The memory variables are used at their CURRENT time level (psi^n, chi^n)
+  // in the stretched quantities and advanced to n+1 afterwards, so the force
+  // at step n uses psi^n — the standard C-PML timing. With a zero profile
+  // (psi=chi=0, kappa=1) this reduces exactly to
+  // computeStiffnessTermSumFact, since B = detJ * (J^T J)^{-1}.
+  real_t G_xi[numNodes] = {0};
+  real_t G_eta[numNodes] = {0};
+  real_t G_zeta[numNodes] = {0};
+
+  // Pass 1+2: reference gradient of p, physical gradient, stretched gradient
+  // (using psi at its current level), memory-variable advance, then metric +
+  // alpha + weight.
+  triple_loop<num1dNodes, num1dNodes, num1dNodes>([&](auto const icqa, auto const icqb, auto const icqc) {
+    constexpr int qa = decltype(icqa)::value;
+    constexpr int qb = decltype(icqb)::value;
+    constexpr int qc = decltype(icqc)::value;
+    constexpr int q = GL_BASIS::TensorProduct3D::linearIndex(qa, qb, qc);
+    constexpr real_t w = GL_BASIS::weight(qa) * GL_BASIS::weight(qb) * GL_BASIS::weight(qc);
+
+    // Reference gradient of p.
+    real_t dxi_q = 0, deta_q = 0, dzeta_q = 0;
+    for_constexpr<num1dNodes>([&](auto ici) {
+      constexpr int i = decltype(ici)::value;
+      constexpr int ibc = GL_BASIS::TensorProduct3D::linearIndex(i, qb, qc);
+      constexpr int aic = GL_BASIS::TensorProduct3D::linearIndex(qa, i, qc);
+      constexpr int abi = GL_BASIS::TensorProduct3D::linearIndex(qa, qb, i);
+      dxi_q += basisGradientAt(i, qa) * p_local[ibc];
+      deta_q += basisGradientAt(i, qb) * p_local[aic];
+      dzeta_q += basisGradientAt(i, qc) * p_local[abi];
+    });
+
+    // Jacobian (inverted in-place, returns det).
+    real_t J[3][3] = {{0}};
+    jacobianTransformation(qa, qb, qc, X, J);
+    real_t const detJ = invert3x3(J);
+
+    // Physical gradient grad_p = J^{-T} · grad_ref.
+    real_t grad_p[3];
+    grad_p[0] = J[0][0] * dxi_q + J[1][0] * deta_q + J[2][0] * dzeta_q;
+    grad_p[1] = J[0][1] * dxi_q + J[1][1] * deta_q + J[2][1] * dzeta_q;
+    grad_p[2] = J[0][2] * dxi_q + J[1][2] * deta_q + J[2][2] * dzeta_q;
+
+    // PML coefficients at this GLL point.
+    real_t kappa[3], coef0[3], coef1[3];
+    get_pml(qa, qb, qc, kappa, coef0, coef1);
+
+    // Stretched gradient using psi at its current level, then advance psi.
+    // C-PML (Komatitsch & Martin 2007): with s_x = kappa + d/(alpha + i*omega),
+    //   1/s_x = (1/kappa)[1 - (d/kappa)/(alpha + d/kappa + i*omega)]
+    // so the stretched gradient is
+    //   grad_p_stretched = (grad_p - psi)/kappa
+    // with the memory variable satisfying
+    //   d psi/dt + (alpha + d/kappa) psi = (d/kappa) grad_p
+    // advanced by the exact convolution (Wang/Lee/Teixeira 2006):
+    //   psi <- coef0*psi + coef1*grad_p,  coef1 = (d/kappa)/a * (1 - coef0).
+    // The MINUS sign inside the parentheses is essential: with a plus sign the
+    // steady-state stretched gradient vanishes (psi -> grad_p), turning the
+    // PML into a hard wall.
+    real_t grad_p_stretched[3];
+    for (int j = 0; j < 3; ++j) {
+      grad_p_stretched[j] = (grad_p[j] - mem_local[j][q]) / kappa[j];
+      mem_local[j][q] = coef0[j] * mem_local[j][q] + coef1[j] * grad_p[j];
+    }
+
+    // Flux: w * alpha * detJ * (J^{-1} · grad_p_stretched).
+    real_t const scale = w * get_alpha(qa, qb, qc) * detJ;
+    G_xi[q] = scale * (J[0][0] * grad_p_stretched[0] + J[0][1] * grad_p_stretched[1] + J[0][2] * grad_p_stretched[2]);
+    G_eta[q] = scale * (J[1][0] * grad_p_stretched[0] + J[1][1] * grad_p_stretched[1] + J[1][2] * grad_p_stretched[2]);
+    G_zeta[q] = scale * (J[2][0] * grad_p_stretched[0] + J[2][1] * grad_p_stretched[1] + J[2][2] * grad_p_stretched[2]);
+  });
+
+  // Pass 3: stretched divergence. The three reference divergences are computed
+  // separately (D^T·G^ξ, D^T·G^η, D^T·G^ζ), each stretched by its own
+  // direction's memory variable chi (divergence stretch), then summed:
+  //   f_{ia,ib,ic} += (divF_xi - chi_xi)/kappa_xi
+  //                 + (divF_eta - chi_eta)/kappa_eta
+  //                 + (divF_zeta - chi_zeta)/kappa_zeta
+  triple_loop<num1dNodes, num1dNodes, num1dNodes>([&](auto const icia, auto const icib, auto const icic) {
+    constexpr int ia = decltype(icia)::value;
+    constexpr int ib = decltype(icib)::value;
+    constexpr int ic = decltype(icic)::value;
+    constexpr int node = GL_BASIS::TensorProduct3D::linearIndex(ia, ib, ic);
+
+    real_t divF_xi = 0, divF_eta = 0, divF_zeta = 0;
+    for_constexpr<num1dNodes>([&](auto icqa) {
+      constexpr int qa = decltype(icqa)::value;
+      constexpr int q_xi = GL_BASIS::TensorProduct3D::linearIndex(qa, ib, ic);
+      divF_xi += basisGradientAt(ia, qa) * G_xi[q_xi];
+    });
+    for_constexpr<num1dNodes>([&](auto icqb) {
+      constexpr int qb = decltype(icqb)::value;
+      constexpr int q_eta = GL_BASIS::TensorProduct3D::linearIndex(ia, qb, ic);
+      divF_eta += basisGradientAt(ib, qb) * G_eta[q_eta];
+    });
+    for_constexpr<num1dNodes>([&](auto icqc) {
+      constexpr int qc = decltype(icqc)::value;
+      constexpr int q_zeta = GL_BASIS::TensorProduct3D::linearIndex(ia, ib, qc);
+      divF_zeta += basisGradientAt(ic, qc) * G_zeta[q_zeta];
+    });
+
+    // PML coefficients at this node (same profile as in pass 1).
+    real_t kappa[3], coef0[3], coef1[3];
+    get_pml(ia, ib, ic, kappa, coef0, coef1);
+
+    // Stretched divergence using chi at its current level, then advance chi.
+    real_t divF[3] = {divF_xi, divF_eta, divF_zeta};
+    real_t v = 0;
+    for (int j = 0; j < 3; ++j) {
+      v += (divF[j] - mem_local[3 + j][node]) / kappa[j];
+      mem_local[3 + j][node] = coef0[j] * mem_local[3 + j][node] + coef1[j] * divF[j];
+    }
+    f_local[node] += v;
+  });
+}
+
+template <typename GL_BASIS>
 PROXY_HOST_DEVICE real_t Qk_Hexahedron_Lagrange_GaussLobatto<GL_BASIS>::basisTableEntry(int const idx) {
   constexpr int n = num1dNodes;
   if (idx < n * n) return basisGradientAt(idx / n, idx % n);
@@ -1449,7 +1686,6 @@ PROXY_HOST_DEVICE void Qk_Hexahedron_Lagrange_GaussLobatto<GL_BASIS>::computeSti
     });
   });
 }
-
 template <typename GL_BASIS>
 template <typename FUNC1, typename FUNC2>
 PROXY_HOST_DEVICE void Qk_Hexahedron_Lagrange_GaussLobatto<GL_BASIS>::computeStiffNessTermwithJac(
@@ -1547,7 +1783,264 @@ PROXY_HOST_DEVICE void Qk_Hexahedron_Lagrange_GaussLobatto<GL_BASIS>::computeEla
     for (int f = 0; f < 3; ++f) f_local[f][node] += v[f];
   });
 }
+template <typename GL_BASIS>
+template <typename FUNC_MEM, typename FUNC1, typename FUNC_PML>
+PROXY_HOST_DEVICE void Qk_Hexahedron_Lagrange_GaussLobatto<GL_BASIS>::computeElasticStiffnessSumFactPML(
+    float const (&X)[8][3], real_t const (&u_local)[3][numNodes], real_t (&f_local)[3][numNodes], FUNC_MEM &&get_mem,
+    FUNC1 &&func1, FUNC_PML &&get_pml) {
+  // 9 flux arrays: F_xi/F_eta/F_zeta[force_comp][quad_point]
+  real_t F_xi[3][numNodes] = {{0}};
+  real_t F_eta[3][numNodes] = {{0}};
+  real_t F_zeta[3][numNodes] = {{0}};
 
+  // Pass 1+2: gradient + stretch + flux.
+  // For each quad point: compute reference gradients of all 3 displacement
+  // components, invert the Jacobian, stretch the physical gradient with the
+  // psi memory variables (used at their current level, then advanced), call
+  // the constitutive callback with the stretched gradient, and scale/store.
+  triple_loop<num1dNodes, num1dNodes, num1dNodes>([&](auto const icqa, auto const icqb, auto const icqc) {
+    constexpr int qa = decltype(icqa)::value;
+    constexpr int qb = decltype(icqb)::value;
+    constexpr int qc = decltype(icqc)::value;
+    constexpr int q = GL_BASIS::TensorProduct3D::linearIndex(qa, qb, qc);
+    constexpr real_t w = GL_BASIS::weight(qa) * GL_BASIS::weight(qb) * GL_BASIS::weight(qc);
+
+    // Reference gradients of each displacement component along ξ, η, ζ.
+    // grad_u_ref[r][s] = ∂u_s/∂ξ_r
+    real_t grad_u_ref[3][3] = {{0}};
+    for_constexpr<num1dNodes>([&](auto ici) {
+      constexpr int i = decltype(ici)::value;
+      constexpr int ibc = GL_BASIS::TensorProduct3D::linearIndex(i, qb, qc);
+      constexpr int aic = GL_BASIS::TensorProduct3D::linearIndex(qa, i, qc);
+      constexpr int abi = GL_BASIS::TensorProduct3D::linearIndex(qa, qb, i);
+      const real_t gxi = basisGradientAt(i, qa);
+      const real_t geta = basisGradientAt(i, qb);
+      const real_t gzeta = basisGradientAt(i, qc);
+      for (int s = 0; s < 3; ++s) {
+        grad_u_ref[0][s] += gxi * u_local[s][ibc];
+        grad_u_ref[1][s] += geta * u_local[s][aic];
+        grad_u_ref[2][s] += gzeta * u_local[s][abi];
+      }
+    });
+
+    // Jacobian (inverted in-place, returns det).
+    JacobianType J = {{0}};
+    jacobianTransformation(qa, qb, qc, X, J.data);
+    real_t const detJ = invert3x3(J.data);
+    const real_t scale = w * detJ;
+
+    // Physical gradient H[k][t] = ∂u_t/∂x_k = J_inv[k][i] * grad_u_ref[i][t].
+    real_t H[3][3];
+    for (int k = 0; k < 3; ++k)
+      for (int t = 0; t < 3; ++t)
+        H[k][t] = J.data[0][k] * grad_u_ref[0][t] + J.data[1][k] * grad_u_ref[1][t] + J.data[2][k] * grad_u_ref[2][t];
+
+    // PML coefficients at this GLL point.
+    real_t kappa[3], coef0[3], coef1[3];
+    get_pml(qa, qb, qc, kappa, coef0, coef1);
+
+    // Stretched gradient using psi at its current level, then advance psi.
+    // C-PML (Komatitsch & Martin 2007): with s_k = κ_k + d_k/(α_k + iω),
+    //   1/s_k = (1/κ_k)[1 − (d_k/κ_k)/(α_k + d_k/κ_k + iω)]
+    // so the stretched gradient is (H − ψ)/κ with the memory variable
+    //   dψ/dt + (α + d/κ) ψ = (d/κ) H
+    // advanced by the exact convolution (Wang/Lee/Teixeira 2006):
+    //   ψ ← coef0·ψ + coef1·H,  coef1 = (d/κ)/a · (1 − coef0).
+    // The MINUS sign inside the parentheses is essential: with a plus sign the
+    // steady-state stretched gradient vanishes (ψ → H), turning the PML into a
+    // hard wall.
+    real_t H_stretched[3][3];
+    for (int k = 0; k < 3; ++k)
+      for (int t = 0; t < 3; ++t) {
+        H_stretched[k][t] = (H[k][t] - get_mem(k * 3 + t, q)) / kappa[k];
+        get_mem(k * 3 + t, q) = coef0[k] * get_mem(k * 3 + t, q) + coef1[k] * H[k][t];
+      }
+
+    // flux[p][f] = unscaled flux contribution for test direction p and force
+    // component f — filled by the constitutive callback from the stretched
+    // gradient.
+    real_t flux[3][3] = {{0}};
+    func1(qa, qb, qc, J.data, H_stretched, flux);
+
+    F_xi[0][q] = scale * flux[0][0];
+    F_xi[1][q] = scale * flux[0][1];
+    F_xi[2][q] = scale * flux[0][2];
+    F_eta[0][q] = scale * flux[1][0];
+    F_eta[1][q] = scale * flux[1][1];
+    F_eta[2][q] = scale * flux[1][2];
+    F_zeta[0][q] = scale * flux[2][0];
+    F_zeta[1][q] = scale * flux[2][1];
+    F_zeta[2][q] = scale * flux[2][2];
+  });
+
+  // Pass 3: stretched divergence — f_{ia,ib,ic} += Σ_j (D^T·F^j − χ_j)/κ_j.
+  // The three reference divergences are computed separately (D^T·F^ξ,
+  // D^T·F^η, D^T·F^ζ), each a vector over force components, then each
+  // direction's component is stretched by its own chi memory variable.
+  triple_loop<num1dNodes, num1dNodes, num1dNodes>([&](auto const icia, auto const icib, auto const icic) {
+    constexpr int ia = decltype(icia)::value;
+    constexpr int ib = decltype(icib)::value;
+    constexpr int ic = decltype(icic)::value;
+    constexpr int node = GL_BASIS::TensorProduct3D::linearIndex(ia, ib, ic);
+
+    real_t divF_xi[3] = {0}, divF_eta[3] = {0}, divF_zeta[3] = {0};
+    for_constexpr<num1dNodes>([&](auto icqa) {
+      constexpr int qa = decltype(icqa)::value;
+      constexpr int q_xi = GL_BASIS::TensorProduct3D::linearIndex(qa, ib, ic);
+      const real_t g = basisGradientAt(ia, qa);
+      for (int f = 0; f < 3; ++f) divF_xi[f] += g * F_xi[f][q_xi];
+    });
+    for_constexpr<num1dNodes>([&](auto icqb) {
+      constexpr int qb = decltype(icqb)::value;
+      constexpr int q_eta = GL_BASIS::TensorProduct3D::linearIndex(ia, qb, ic);
+      const real_t g = basisGradientAt(ib, qb);
+      for (int f = 0; f < 3; ++f) divF_eta[f] += g * F_eta[f][q_eta];
+    });
+    for_constexpr<num1dNodes>([&](auto icqc) {
+      constexpr int qc = decltype(icqc)::value;
+      constexpr int q_zeta = GL_BASIS::TensorProduct3D::linearIndex(ia, ib, qc);
+      const real_t g = basisGradientAt(ic, qc);
+      for (int f = 0; f < 3; ++f) divF_zeta[f] += g * F_zeta[f][q_zeta];
+    });
+
+    // PML coefficients at this node (same profile as in pass 1).
+    real_t kappa[3], coef0[3], coef1[3];
+    get_pml(ia, ib, ic, kappa, coef0, coef1);
+
+    // Stretched divergence using chi at its current level, then advance chi.
+    real_t const divF[3][3] = {{divF_xi[0], divF_xi[1], divF_xi[2]},
+                               {divF_eta[0], divF_eta[1], divF_eta[2]},
+                               {divF_zeta[0], divF_zeta[1], divF_zeta[2]}};
+    real_t v[3] = {0};
+    for (int j = 0; j < 3; ++j)
+      for (int f = 0; f < 3; ++f) {
+        v[f] += (divF[j][f] - get_mem(9 + j * 3 + f, node)) / kappa[j];
+        get_mem(9 + j * 3 + f, node) = coef0[j] * get_mem(9 + j * 3 + f, node) + coef1[j] * divF[j][f];
+      }
+    for (int f = 0; f < 3; ++f) f_local[f][node] += v[f];
+  });
+}
+template <typename GL_BASIS>
+template <typename FUNC_MEM, typename FUNC1, typename FUNC_PML>
+PROXY_HOST_DEVICE void Qk_Hexahedron_Lagrange_GaussLobatto<GL_BASIS>::computeElasticStiffnessSumFactPMLGeom(
+    real_t const *geom, real_t const (&u_local)[3][numNodes], real_t (&f_local)[3][numNodes], FUNC_MEM &&get_mem,
+    FUNC1 &&func1, FUNC_PML &&get_pml) {
+  // 9 flux arrays: F_xi/F_eta/F_zeta[force_comp][quad_point]
+  real_t F_xi[3][numNodes] = {{0}};
+  real_t F_eta[3][numNodes] = {{0}};
+  real_t F_zeta[3][numNodes] = {{0}};
+
+  // Constant-Jacobian geometry: read once, reuse for every GLL point.
+  real_t J_inv[3][3];
+  for (int a = 0; a < 3; ++a)
+    for (int b = 0; b < 3; ++b) J_inv[a][b] = geom[a * 3 + b];
+  real_t const detJ = geom[9];
+
+  // Pass 1+2: gradient + stretch + flux.
+  triple_loop<num1dNodes, num1dNodes, num1dNodes>([&](auto const icqa, auto const icqb, auto const icqc) {
+    constexpr int qa = decltype(icqa)::value;
+    constexpr int qb = decltype(icqb)::value;
+    constexpr int qc = decltype(icqc)::value;
+    constexpr int q = GL_BASIS::TensorProduct3D::linearIndex(qa, qb, qc);
+    constexpr real_t w = GL_BASIS::weight(qa) * GL_BASIS::weight(qb) * GL_BASIS::weight(qc);
+    const real_t scale = w * detJ;
+
+    // Reference gradients of each displacement component along ξ, η, ζ.
+    real_t grad_u_ref[3][3] = {{0}};
+    for_constexpr<num1dNodes>([&](auto ici) {
+      constexpr int i = decltype(ici)::value;
+      constexpr int ibc = GL_BASIS::TensorProduct3D::linearIndex(i, qb, qc);
+      constexpr int aic = GL_BASIS::TensorProduct3D::linearIndex(qa, i, qc);
+      constexpr int abi = GL_BASIS::TensorProduct3D::linearIndex(qa, qb, i);
+      const real_t gxi = basisGradientAt(i, qa);
+      const real_t geta = basisGradientAt(i, qb);
+      const real_t gzeta = basisGradientAt(i, qc);
+      for (int s = 0; s < 3; ++s) {
+        grad_u_ref[0][s] += gxi * u_local[s][ibc];
+        grad_u_ref[1][s] += geta * u_local[s][aic];
+        grad_u_ref[2][s] += gzeta * u_local[s][abi];
+      }
+    });
+
+    // Physical gradient H[k][t] = ∂u_t/∂x_k = J_inv[k][i] * grad_u_ref[i][t].
+    real_t H[3][3];
+    for (int k = 0; k < 3; ++k)
+      for (int t = 0; t < 3; ++t)
+        H[k][t] = J_inv[0][k] * grad_u_ref[0][t] + J_inv[1][k] * grad_u_ref[1][t] + J_inv[2][k] * grad_u_ref[2][t];
+
+    // PML coefficients at this GLL point.
+    real_t kappa[3], coef0[3], coef1[3];
+    get_pml(qa, qb, qc, kappa, coef0, coef1);
+
+    // Stretched gradient using psi at its current level, then advance psi.
+    real_t H_stretched[3][3];
+    for (int k = 0; k < 3; ++k)
+      for (int t = 0; t < 3; ++t) {
+        H_stretched[k][t] = (H[k][t] - get_mem(k * 3 + t, q)) / kappa[k];
+        get_mem(k * 3 + t, q) = coef0[k] * get_mem(k * 3 + t, q) + coef1[k] * H[k][t];
+      }
+
+    // flux[p][f] = unscaled flux contribution for test direction p and force
+    // component f — filled by the constitutive callback from the stretched
+    // gradient.
+    real_t flux[3][3] = {{0}};
+    func1(qa, qb, qc, J_inv, H_stretched, flux);
+
+    F_xi[0][q] = scale * flux[0][0];
+    F_xi[1][q] = scale * flux[0][1];
+    F_xi[2][q] = scale * flux[0][2];
+    F_eta[0][q] = scale * flux[1][0];
+    F_eta[1][q] = scale * flux[1][1];
+    F_eta[2][q] = scale * flux[1][2];
+    F_zeta[0][q] = scale * flux[2][0];
+    F_zeta[1][q] = scale * flux[2][1];
+    F_zeta[2][q] = scale * flux[2][2];
+  });
+
+  // Pass 3: stretched divergence — f_{ia,ib,ic} += Σ_j (D^T·F^j − χ_j)/κ_j.
+  triple_loop<num1dNodes, num1dNodes, num1dNodes>([&](auto const icia, auto const icib, auto const icic) {
+    constexpr int ia = decltype(icia)::value;
+    constexpr int ib = decltype(icib)::value;
+    constexpr int ic = decltype(icic)::value;
+    constexpr int node = GL_BASIS::TensorProduct3D::linearIndex(ia, ib, ic);
+
+    real_t divF_xi[3] = {0}, divF_eta[3] = {0}, divF_zeta[3] = {0};
+    for_constexpr<num1dNodes>([&](auto icqa) {
+      constexpr int qa = decltype(icqa)::value;
+      constexpr int q_xi = GL_BASIS::TensorProduct3D::linearIndex(qa, ib, ic);
+      const real_t g = basisGradientAt(ia, qa);
+      for (int f = 0; f < 3; ++f) divF_xi[f] += g * F_xi[f][q_xi];
+    });
+    for_constexpr<num1dNodes>([&](auto icqb) {
+      constexpr int qb = decltype(icqb)::value;
+      constexpr int q_eta = GL_BASIS::TensorProduct3D::linearIndex(ia, qb, ic);
+      const real_t g = basisGradientAt(ib, qb);
+      for (int f = 0; f < 3; ++f) divF_eta[f] += g * F_eta[f][q_eta];
+    });
+    for_constexpr<num1dNodes>([&](auto icqc) {
+      constexpr int qc = decltype(icqc)::value;
+      constexpr int q_zeta = GL_BASIS::TensorProduct3D::linearIndex(ia, ib, qc);
+      const real_t g = basisGradientAt(ic, qc);
+      for (int f = 0; f < 3; ++f) divF_zeta[f] += g * F_zeta[f][q_zeta];
+    });
+
+    // PML coefficients at this node (same profile as in pass 1).
+    real_t kappa[3], coef0[3], coef1[3];
+    get_pml(ia, ib, ic, kappa, coef0, coef1);
+
+    // Stretched divergence using chi at its current level, then advance chi.
+    real_t const divF[3][3] = {{divF_xi[0], divF_xi[1], divF_xi[2]},
+                               {divF_eta[0], divF_eta[1], divF_eta[2]},
+                               {divF_zeta[0], divF_zeta[1], divF_zeta[2]}};
+    real_t v[3] = {0};
+    for (int j = 0; j < 3; ++j)
+      for (int f = 0; f < 3; ++f) {
+        v[f] += (divF[j][f] - get_mem(9 + j * 3 + f, node)) / kappa[j];
+        get_mem(9 + j * 3 + f, node) = coef0[j] * get_mem(9 + j * 3 + f, node) + coef1[j] * divF[j][f];
+      }
+    for (int f = 0; f < 3; ++f) f_local[f][node] += v[f];
+  });
+}
 template <typename GL_BASIS>
 template <bool kTab, typename TEAM_MEMBER, typename GEOM, typename FUNC1>
 PROXY_HOST_DEVICE void Qk_Hexahedron_Lagrange_GaussLobatto<GL_BASIS>::elasticStiffnessSumFactTeamImpl(
