@@ -274,3 +274,25 @@ receiver.dat
 
 *.err
 benchmark_comparison.png
+####################################################################################
+# Out-of-tree build directories
+####################################################################################
+# Every CMake build tree is written beside the sources as build_<tag>/ so that
+# several configurations (CPU serial, OpenMP, CUDA, ppc64le/aarch64) can coexist
+# and be compared. The bare build/ above covers the default name; these cover the
+# tagged ones.
+#
+# Deliberately NOT `build*/`: that glob also matches `builder`, i.e. the tracked
+# source tree src/model/mesh/impl/builder/.
+build_*/
+build-*/
+/build/*
+__pycache__/
+*.py[cod]
+.pytest_cache/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+compile_commands.json
+Testing/
