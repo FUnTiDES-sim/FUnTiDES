@@ -8,7 +8,7 @@ set(CMAKE_VERBOSE_MAKEFILE OFF)
 #--------------------------------------------------------
 # Configure compiler/project
 #--------------------------------------------------------
-project(proxyapp LANGUAGES CXX)
+project(funtides VERSION 0.2.0 LANGUAGES CXX)
 include(cmake/CompilerConfig.cmake) # This must go *after* project()
 include(cmake/ProxyConfig.cmake)    # This must go *before* other configurations
 
@@ -16,11 +16,12 @@ include(cmake/ProxyConfig.cmake)    # This must go *before* other configurations
 # Configure
 #--------------------------------------------------------
 include(cmake/GenerateVariables.cmake)
-include(cmake/PywrapConfig.cmake)   # This must go *before* kokkos and adios configurations
-include(cmake/MPIConfig.cmake)      # This must go *before* adios configuration
-include(cmake/ADIOS2Config.cmake)
-include(cmake/GoogleTestConfig.cmake)
-include(cmake/GoogleBenchConfig.cmake)
+include(cmake/PywrapConfig.cmake)   # This must go *before* kokkos configuration
+include(cmake/MPIConfig.cmake)
+if(FUNTIDES_ENABLE_TESTS)
+  include(cmake/GoogleBenchConfig.cmake)  # Fails fast if benchmark is missing, before the GoogleTest download
+  include(cmake/GoogleTestConfig.cmake)
+endif()
 
 #--------------------------------------------------------
 # Custom cmake functions
@@ -28,14 +29,18 @@ include(cmake/GoogleBenchConfig.cmake)
 include(cmake/KokkosUtils.cmake)
 include(cmake/ProxyUtils.cmake)
 include(cmake/PywrapUtils.cmake)
-include(cmake/GoogleBenchUtils.cmake)
-include(cmake/GoogleTestUtils.cmake)
+if(FUNTIDES_ENABLE_TESTS)
+  include(cmake/GoogleBenchUtils.cmake)
+  include(cmake/GoogleTestUtils.cmake)
+endif()
 
 #--------------------------------------------------------
 # Subdirectories
 #--------------------------------------------------------
 add_subdirectory(src)
-add_subdirectory(tests)
+if(FUNTIDES_ENABLE_TESTS)
+  add_subdirectory(tests)
+endif()
 
 #--------------------------------------------------------
 # Print configuration summary

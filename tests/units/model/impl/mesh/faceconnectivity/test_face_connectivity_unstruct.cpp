@@ -7,6 +7,23 @@
 namespace model {
 namespace {
 
+/// Marks the host side of the filled arrays as modified, so the model copies them to the device.
+template <typename FloatType, typename ScalarType>
+void markHostModified(ModelUnstructData<FloatType, ScalarType>& data) {
+  data.global_node_index_.modify_host();
+  data.nodes_coords_x_.modify_host();
+  data.nodes_coords_y_.modify_host();
+  data.nodes_coords_z_.modify_host();
+  data.model_vp_element_.modify_host();
+  data.model_rho_element_.modify_host();
+}
+
+/// Face queries of a built connectivity, copied to the host.
+template <typename FCType>
+HostFaceQueries<int> hostQueries(const FCType& fc, int n_elements) {
+  return gatherFaceQueries<true>(fc, n_elements, fc.getDofsPerFace());
+}
+
 template <typename FloatType, typename ScalarType>
 ModelUnstruct<FloatType, ScalarType> createSingleCube() {
   ModelUnstructData<FloatType, ScalarType> data;
@@ -18,21 +35,22 @@ ModelUnstruct<FloatType, ScalarType> createSingleCube() {
   data.lz_ = 1.0;
   data.isModelOnNodes_ = false;
   data.isElastic_ = false;
-  data.global_node_index_ = allocateArray2D<arrayInt>(1, 8);
-  data.nodes_coords_x_ = allocateVector<vectorReal>(8);
-  data.nodes_coords_y_ = allocateVector<vectorReal>(8);
-  data.nodes_coords_z_ = allocateVector<vectorReal>(8);
-  data.model_vp_element_ = allocateVector<vectorReal>(1);
-  data.model_rho_element_ = allocateVector<vectorReal>(1);
-  data.boundaries_t_ = allocateVector<vectorInt>(8);
+  data.global_node_index_ = allocateArray2D<dualArrayInt>(1, 8);
+  data.nodes_coords_x_ = allocateVector<dualVectorReal>(8);
+  data.nodes_coords_y_ = allocateVector<dualVectorReal>(8);
+  data.nodes_coords_z_ = allocateVector<dualVectorReal>(8);
+  data.model_vp_element_ = allocateVector<dualVectorReal>(1);
+  data.model_rho_element_ = allocateVector<dualVectorReal>(1);
+  data.boundaries_t_ = allocateVector<dualVectorInt>(8);
   for (int i = 0; i < 8; ++i) {
-    data.global_node_index_(0, i) = i;
-    data.nodes_coords_x_[i] = (i & 1) ? 1.0 : 0.0;
-    data.nodes_coords_y_[i] = (i & 2) ? 1.0 : 0.0;
-    data.nodes_coords_z_[i] = (i & 4) ? 1.0 : 0.0;
+    data.global_node_index_.view_host()(0, i) = i;
+    data.nodes_coords_x_.view_host()(i) = (i & 1) ? 1.0 : 0.0;
+    data.nodes_coords_y_.view_host()(i) = (i & 2) ? 1.0 : 0.0;
+    data.nodes_coords_z_.view_host()(i) = (i & 4) ? 1.0 : 0.0;
   }
-  data.model_vp_element_[0] = 1500.0;
-  data.model_rho_element_[0] = 1.0;
+  data.model_vp_element_.view_host()(0) = 1500.0;
+  data.model_rho_element_.view_host()(0) = 1.0;
+  markHostModified(data);
   return ModelUnstruct<FloatType, ScalarType>(data);
 }
 
@@ -51,48 +69,49 @@ ModelUnstruct<FloatType, ScalarType> createTwoAdjacentCubesRotated() {
   data.lz_ = 1.0;
   data.isModelOnNodes_ = false;
   data.isElastic_ = false;
-  data.global_node_index_ = allocateArray2D<arrayInt>(2, 8);
-  data.nodes_coords_x_ = allocateVector<vectorReal>(12);
-  data.nodes_coords_y_ = allocateVector<vectorReal>(12);
-  data.nodes_coords_z_ = allocateVector<vectorReal>(12);
-  data.model_vp_element_ = allocateVector<vectorReal>(2);
-  data.model_rho_element_ = allocateVector<vectorReal>(2);
-  data.boundaries_t_ = allocateVector<vectorInt>(12);
+  data.global_node_index_ = allocateArray2D<dualArrayInt>(2, 8);
+  data.nodes_coords_x_ = allocateVector<dualVectorReal>(12);
+  data.nodes_coords_y_ = allocateVector<dualVectorReal>(12);
+  data.nodes_coords_z_ = allocateVector<dualVectorReal>(12);
+  data.model_vp_element_ = allocateVector<dualVectorReal>(2);
+  data.model_rho_element_ = allocateVector<dualVectorReal>(2);
+  data.boundaries_t_ = allocateVector<dualVectorInt>(12);
   // Elem 0: standard cube [0,1]^3, nodes 0-7
   for (int i = 0; i < 8; ++i) {
-    data.global_node_index_(0, i) = i;
-    data.nodes_coords_x_[i] = (i & 1) ? 1.0 : 0.0;
-    data.nodes_coords_y_[i] = (i & 2) ? 1.0 : 0.0;
-    data.nodes_coords_z_[i] = (i & 4) ? 1.0 : 0.0;
+    data.global_node_index_.view_host()(0, i) = i;
+    data.nodes_coords_x_.view_host()(i) = (i & 1) ? 1.0 : 0.0;
+    data.nodes_coords_y_.view_host()(i) = (i & 2) ? 1.0 : 0.0;
+    data.nodes_coords_z_.view_host()(i) = (i & 4) ? 1.0 : 0.0;
   }
   // Elem 1: local j-axis points in global z-direction, local k-axis in global
   // y-direction (90-degree rotation of the tangential axes on the shared face).
   // local (i,j,k) → global node mapping:
   //   (0,0,0)→1  (1,0,0)→8   (0,1,0)→5  (1,1,0)→10
   //   (0,0,1)→3  (1,0,1)→9   (0,1,1)→7  (1,1,1)→11
-  data.global_node_index_(1, 0) = 1;
-  data.global_node_index_(1, 1) = 8;
-  data.global_node_index_(1, 2) = 5;
-  data.global_node_index_(1, 3) = 10;
-  data.global_node_index_(1, 4) = 3;
-  data.global_node_index_(1, 5) = 9;
-  data.global_node_index_(1, 6) = 7;
-  data.global_node_index_(1, 7) = 11;
+  data.global_node_index_.view_host()(1, 0) = 1;
+  data.global_node_index_.view_host()(1, 1) = 8;
+  data.global_node_index_.view_host()(1, 2) = 5;
+  data.global_node_index_.view_host()(1, 3) = 10;
+  data.global_node_index_.view_host()(1, 4) = 3;
+  data.global_node_index_.view_host()(1, 5) = 9;
+  data.global_node_index_.view_host()(1, 6) = 7;
+  data.global_node_index_.view_host()(1, 7) = 11;
   // New nodes at x=2
-  data.nodes_coords_x_[8] = 2.0;
-  data.nodes_coords_y_[8] = 0.0;
-  data.nodes_coords_z_[8] = 0.0;
-  data.nodes_coords_x_[9] = 2.0;
-  data.nodes_coords_y_[9] = 1.0;
-  data.nodes_coords_z_[9] = 0.0;
-  data.nodes_coords_x_[10] = 2.0;
-  data.nodes_coords_y_[10] = 0.0;
-  data.nodes_coords_z_[10] = 1.0;
-  data.nodes_coords_x_[11] = 2.0;
-  data.nodes_coords_y_[11] = 1.0;
-  data.nodes_coords_z_[11] = 1.0;
-  data.model_vp_element_[0] = data.model_vp_element_[1] = 1500.0;
-  data.model_rho_element_[0] = data.model_rho_element_[1] = 1.0;
+  data.nodes_coords_x_.view_host()(8) = 2.0;
+  data.nodes_coords_y_.view_host()(8) = 0.0;
+  data.nodes_coords_z_.view_host()(8) = 0.0;
+  data.nodes_coords_x_.view_host()(9) = 2.0;
+  data.nodes_coords_y_.view_host()(9) = 1.0;
+  data.nodes_coords_z_.view_host()(9) = 0.0;
+  data.nodes_coords_x_.view_host()(10) = 2.0;
+  data.nodes_coords_y_.view_host()(10) = 0.0;
+  data.nodes_coords_z_.view_host()(10) = 1.0;
+  data.nodes_coords_x_.view_host()(11) = 2.0;
+  data.nodes_coords_y_.view_host()(11) = 1.0;
+  data.nodes_coords_z_.view_host()(11) = 1.0;
+  data.model_vp_element_.view_host()(0) = data.model_vp_element_.view_host()(1) = 1500.0;
+  data.model_rho_element_.view_host()(0) = data.model_rho_element_.view_host()(1) = 1.0;
+  markHostModified(data);
   return ModelUnstruct<FloatType, ScalarType>(data);
 }
 
@@ -107,34 +126,35 @@ ModelUnstruct<FloatType, ScalarType> createTwoAdjacentCubes() {
   data.lz_ = 1.0;
   data.isModelOnNodes_ = false;
   data.isElastic_ = false;
-  data.global_node_index_ = allocateArray2D<arrayInt>(2, 8);
-  data.nodes_coords_x_ = allocateVector<vectorReal>(12);
-  data.nodes_coords_y_ = allocateVector<vectorReal>(12);
-  data.nodes_coords_z_ = allocateVector<vectorReal>(12);
-  data.model_vp_element_ = allocateVector<vectorReal>(2);
-  data.model_rho_element_ = allocateVector<vectorReal>(2);
-  data.boundaries_t_ = allocateVector<vectorInt>(12);
+  data.global_node_index_ = allocateArray2D<dualArrayInt>(2, 8);
+  data.nodes_coords_x_ = allocateVector<dualVectorReal>(12);
+  data.nodes_coords_y_ = allocateVector<dualVectorReal>(12);
+  data.nodes_coords_z_ = allocateVector<dualVectorReal>(12);
+  data.model_vp_element_ = allocateVector<dualVectorReal>(2);
+  data.model_rho_element_ = allocateVector<dualVectorReal>(2);
+  data.boundaries_t_ = allocateVector<dualVectorInt>(12);
   for (int i = 0; i < 8; ++i) {
-    data.global_node_index_(0, i) = i;
-    data.nodes_coords_x_[i] = (i & 1) ? 1.0 : 0.0;
-    data.nodes_coords_y_[i] = (i & 2) ? 1.0 : 0.0;
-    data.nodes_coords_z_[i] = (i & 4) ? 1.0 : 0.0;
+    data.global_node_index_.view_host()(0, i) = i;
+    data.nodes_coords_x_.view_host()(i) = (i & 1) ? 1.0 : 0.0;
+    data.nodes_coords_y_.view_host()(i) = (i & 2) ? 1.0 : 0.0;
+    data.nodes_coords_z_.view_host()(i) = (i & 4) ? 1.0 : 0.0;
   }
-  data.global_node_index_(1, 0) = 1;
-  data.global_node_index_(1, 1) = 8;
-  data.global_node_index_(1, 2) = 3;
-  data.global_node_index_(1, 3) = 9;
-  data.global_node_index_(1, 4) = 5;
-  data.global_node_index_(1, 5) = 10;
-  data.global_node_index_(1, 6) = 7;
-  data.global_node_index_(1, 7) = 11;
+  data.global_node_index_.view_host()(1, 0) = 1;
+  data.global_node_index_.view_host()(1, 1) = 8;
+  data.global_node_index_.view_host()(1, 2) = 3;
+  data.global_node_index_.view_host()(1, 3) = 9;
+  data.global_node_index_.view_host()(1, 4) = 5;
+  data.global_node_index_.view_host()(1, 5) = 10;
+  data.global_node_index_.view_host()(1, 6) = 7;
+  data.global_node_index_.view_host()(1, 7) = 11;
   for (int i = 8; i < 12; ++i) {
-    data.nodes_coords_x_[i] = 2.0;
-    data.nodes_coords_y_[i] = (i & 2) ? 1.0 : 0.0;
-    data.nodes_coords_z_[i] = (i & 4) ? 1.0 : 0.0;
+    data.nodes_coords_x_.view_host()(i) = 2.0;
+    data.nodes_coords_y_.view_host()(i) = (i & 2) ? 1.0 : 0.0;
+    data.nodes_coords_z_.view_host()(i) = (i & 4) ? 1.0 : 0.0;
   }
-  data.model_vp_element_[0] = data.model_vp_element_[1] = 1500.0;
-  data.model_rho_element_[0] = data.model_rho_element_[1] = 1.0;
+  data.model_vp_element_.view_host()(0) = data.model_vp_element_.view_host()(1) = 1500.0;
+  data.model_rho_element_.view_host()(0) = data.model_rho_element_.view_host()(1) = 1.0;
+  markHostModified(data);
   return ModelUnstruct<FloatType, ScalarType>(data);
 }
 
@@ -177,7 +197,7 @@ TYPED_TEST(FaceConnectivityUnstructTest, GetGlobalFaceReturnsValidIds) {
   using S = typename TestFixture::ScalarType;
   FaceConnectivityUnstruct<F, S> fc;
   fc.build(createSingleCube<F, S>());
-  testGlobalFaceIds<F, S>(fc);
+  testGlobalFaceIds<F, S>(hostQueries(fc, 1));
 }
 
 TYPED_TEST(FaceConnectivityUnstructTest, GetGlobalFaceUniqueness) {
@@ -185,7 +205,7 @@ TYPED_TEST(FaceConnectivityUnstructTest, GetGlobalFaceUniqueness) {
   using S = typename TestFixture::ScalarType;
   FaceConnectivityUnstruct<F, S> fc;
   fc.build(createSingleCube<F, S>());
-  testGlobalFaceUniqueness<F, S>(fc);
+  testGlobalFaceUniqueness<F, S>(hostQueries(fc, 1));
 }
 
 TYPED_TEST(FaceConnectivityUnstructTest, SingleCubeAllFacesAreBoundary) {
@@ -193,7 +213,7 @@ TYPED_TEST(FaceConnectivityUnstructTest, SingleCubeAllFacesAreBoundary) {
   using S = typename TestFixture::ScalarType;
   FaceConnectivityUnstruct<F, S> fc;
   fc.build(createSingleCube<F, S>());
-  testSingleCubeAllBoundary<F, S>(fc);
+  testSingleCubeAllBoundary<F, S>(hostQueries(fc, 1));
 }
 
 TYPED_TEST(FaceConnectivityUnstructTest, TwoCubesSharedFaceNotBoundary) {
@@ -201,7 +221,7 @@ TYPED_TEST(FaceConnectivityUnstructTest, TwoCubesSharedFaceNotBoundary) {
   using S = typename TestFixture::ScalarType;
   FaceConnectivityUnstruct<F, S> fc;
   fc.build(createTwoAdjacentCubes<F, S>());
-  testSharedFaceNotBoundary<F, S>(fc);
+  testSharedFaceNotBoundary<F, S>(hostQueries(fc, 2));
 }
 
 TYPED_TEST(FaceConnectivityUnstructTest, TwoCubesCountBoundaryFaces) {
@@ -209,7 +229,7 @@ TYPED_TEST(FaceConnectivityUnstructTest, TwoCubesCountBoundaryFaces) {
   using S = typename TestFixture::ScalarType;
   FaceConnectivityUnstruct<F, S> fc;
   fc.build(createTwoAdjacentCubes<F, S>());
-  testBoundaryFaceCount<F, S>(fc);
+  testBoundaryFaceCount<F, S>(hostQueries(fc, 2));
 }
 
 TYPED_TEST(FaceConnectivityUnstructTest, FaceNodesValid) {
@@ -217,7 +237,7 @@ TYPED_TEST(FaceConnectivityUnstructTest, FaceNodesValid) {
   using S = typename TestFixture::ScalarType;
   FaceConnectivityUnstruct<F, S> fc;
   fc.build(createSingleCube<F, S>());
-  testFaceNodes<F, S>(fc, 8);
+  testFaceNodes<F, S>(hostQueries(fc, 1), 8);
 }
 
 TYPED_TEST(FaceConnectivityUnstructTest, FaceNodesUnique) {
@@ -225,7 +245,7 @@ TYPED_TEST(FaceConnectivityUnstructTest, FaceNodesUnique) {
   using S = typename TestFixture::ScalarType;
   FaceConnectivityUnstruct<F, S> fc;
   fc.build(createSingleCube<F, S>());
-  testFaceNodesUnique<F, S>(fc);
+  testFaceNodesUnique<F, S>(hostQueries(fc, 1));
 }
 
 TYPED_TEST(FaceConnectivityUnstructTest, InternalFaceHasTwoOwners) {
@@ -233,7 +253,7 @@ TYPED_TEST(FaceConnectivityUnstructTest, InternalFaceHasTwoOwners) {
   using S = typename TestFixture::ScalarType;
   FaceConnectivityUnstruct<F, S> fc;
   fc.build(createTwoAdjacentCubes<F, S>());
-  testInternalFaceOwners<F, S>(fc);
+  testInternalFaceOwners<F, S>(hostQueries(fc, 2));
 }
 
 TYPED_TEST(FaceConnectivityUnstructTest, BoundaryFaceHasNoNeighbor) {
@@ -241,7 +261,7 @@ TYPED_TEST(FaceConnectivityUnstructTest, BoundaryFaceHasNoNeighbor) {
   using S = typename TestFixture::ScalarType;
   FaceConnectivityUnstruct<F, S> fc;
   fc.build(createSingleCube<F, S>());
-  testBoundaryFaceNoNeighbor<F, S>(fc);
+  testBoundaryFaceNoNeighbor<F, S>(hostQueries(fc, 1));
 }
 
 // ============================================================================
@@ -342,13 +362,14 @@ TYPED_TEST(FaceConnectivityUnstructTest, NeighborFaceDofAlignedIsIdentity) {
   auto mesh = createTwoAdjacentCubes<F, S>();
   FaceConnectivityUnstruct<F, S> fc;
   fc.build(mesh);
+  auto q = hostQueries(fc, 2);
 
-  auto shared_face = fc.getGlobalFace(0, CubicFace::kXPlus);
-  ASSERT_FALSE(fc.isBoundaryFace(shared_face));
+  auto shared_face = q.getGlobalFace(0, CubicFace::kXPlus);
+  ASSERT_FALSE(q.isBoundaryFace(shared_face));
 
   const int ndofs = fc.getDofsPerFace();
   for (int i = 0; i < ndofs; ++i)
-    EXPECT_EQ(fc.getNeighborFaceDof(shared_face, i), i) << "Aligned mesh: expected identity permutation at DOF " << i;
+    EXPECT_EQ(q.getNeighborFaceDof(shared_face, i), i) << "Aligned mesh: expected identity permutation at DOF " << i;
 }
 
 TYPED_TEST(FaceConnectivityUnstructTest, NeighborFaceDofRotatedIsCorrect) {
@@ -357,15 +378,16 @@ TYPED_TEST(FaceConnectivityUnstructTest, NeighborFaceDofRotatedIsCorrect) {
   auto mesh = createTwoAdjacentCubesRotated<F, S>();
   FaceConnectivityUnstruct<F, S> fc;
   fc.build(mesh);
+  auto q = hostQueries(fc, 2);
 
-  auto shared_face = fc.getGlobalFace(0, CubicFace::kXPlus);
-  ASSERT_FALSE(fc.isBoundaryFace(shared_face));
+  auto shared_face = q.getGlobalFace(0, CubicFace::kXPlus);
+  ASSERT_FALSE(q.isBoundaryFace(shared_face));
 
   // Elem 1 has j↔z and k↔y swapped → perm = {0,2,1,3}
-  EXPECT_EQ(fc.getNeighborFaceDof(shared_face, 0), 0);
-  EXPECT_EQ(fc.getNeighborFaceDof(shared_face, 1), 2);
-  EXPECT_EQ(fc.getNeighborFaceDof(shared_face, 2), 1);
-  EXPECT_EQ(fc.getNeighborFaceDof(shared_face, 3), 3);
+  EXPECT_EQ(q.getNeighborFaceDof(shared_face, 0), 0);
+  EXPECT_EQ(q.getNeighborFaceDof(shared_face, 1), 2);
+  EXPECT_EQ(q.getNeighborFaceDof(shared_face, 2), 1);
+  EXPECT_EQ(q.getNeighborFaceDof(shared_face, 3), 3);
 }
 
 TYPED_TEST(FaceConnectivityUnstructTest, NeighborFaceDofNodesMatch) {
@@ -374,10 +396,11 @@ TYPED_TEST(FaceConnectivityUnstructTest, NeighborFaceDofNodesMatch) {
   auto mesh = createTwoAdjacentCubesRotated<F, S>();
   FaceConnectivityUnstruct<F, S> fc;
   fc.build(mesh);
+  auto q = hostQueries(fc, 2);
 
-  auto shared_face = fc.getGlobalFace(0, CubicFace::kXPlus);
-  ASSERT_FALSE(fc.isBoundaryFace(shared_face));
-  testNeighborFaceDofCorrectness<F, S>(fc, mesh, shared_face);
+  auto shared_face = q.getGlobalFace(0, CubicFace::kXPlus);
+  ASSERT_FALSE(q.isBoundaryFace(shared_face));
+  testNeighborFaceDofCorrectness<F, S>(q, mesh, shared_face);
 }
 
 }  // namespace

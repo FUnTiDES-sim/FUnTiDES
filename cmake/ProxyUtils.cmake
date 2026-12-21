@@ -34,8 +34,18 @@ function(print_configuration_summary)
   message(STATUS "Build Options:")
   message(STATUS "  CMAKE_BUILD_TYPE:     ${CMAKE_BUILD_TYPE}")
   message(STATUS "  BUILD_SHARED_LIBS:    ${BUILD_SHARED_LIBS}")
+  message(STATUS "  FUNTIDES_ENABLE_TESTS: ${FUNTIDES_ENABLE_TESTS}")
   message(STATUS "  CMAKE_INSTALL_PREFIX: ${CMAKE_INSTALL_PREFIX}")
   message(STATUS "")
   message(STATUS "==========================================")
   message(STATUS "")
+endfunction()
+
+# Installs the headers of a source directory into include/funtides/<component>.
+# All the headers of a component land in the same flat directory, which is the
+# include path exported by the component targets.
+function(install_funtides_headers component directory)
+  install(DIRECTORY ${directory}/
+          DESTINATION include/funtides/${component}
+          FILES_MATCHING PATTERN "*.h")
 endfunction()

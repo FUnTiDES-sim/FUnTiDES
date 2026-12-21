@@ -9,6 +9,26 @@
 #include "model_struct.h"
 
 namespace model {
+namespace struct_mesh_test {
+
+/// Elasticity tensor of one element, read on the device.
+template <typename ModelType, typename FloatType>
+void readCTensorOnElement(const ModelType& model, int e, FloatType C[6][6]) {
+  Kokkos::View<FloatType[6][6]> c("c_tensor");
+  Kokkos::parallel_for(
+      "read_c_tensor", 1, KOKKOS_LAMBDA(const int) {
+        FloatType tmp[6][6];
+        model.getCTensorOnElement(e, tmp);
+        for (int i = 0; i < 6; ++i)
+          for (int j = 0; j < 6; ++j) c(i, j) = tmp[i][j];
+      });
+  auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, c);
+  for (int i = 0; i < 6; ++i)
+    for (int j = 0; j < 6; ++j) C[i][j] = host(i, j);
+}
+
+}  // namespace struct_mesh_test
+
 namespace {
 
 // ============================================================================
@@ -590,7 +610,7 @@ TYPED_TEST(ModelStructTest, InitElasticityTensorsElastic) {
 
   // Verify tensors were created
   FloatType C[6][6];
-  elastic_model.getCTensorOnElement(0, C);
+  struct_mesh_test::readCTensorOnElement(elastic_model, 0, C);
 
   // Verify symmetry of C tensor (Voigt notation)
   for (int i = 0; i < 6; ++i) {
@@ -620,7 +640,7 @@ TYPED_TEST(ModelStructTest, GetCTensorOnElement) {
   elastic_model.initElasticityTensors(model::kTTI);  // CHANGED: Use TTI instead of kIso
 
   FloatType C[6][6];
-  elastic_model.getCTensorOnElement(0, C);
+  struct_mesh_test::readCTensorOnElement(elastic_model, 0, C);
 
   // Verify tensor values are reasonable (non-zero)
   bool has_nonzero = false;
@@ -842,14 +862,17 @@ TYPED_TEST(ModelStructTest, PerElementMaterialArraysUsedWhenPopulated) {
   data.isElastic_ = true;
 
   int n_elem = 8;
-  data.model_vp_element_ = allocateVector<vectorReal>(n_elem, "vp_e");
-  data.model_vs_element_ = allocateVector<vectorReal>(n_elem, "vs_e");
-  data.model_rho_element_ = allocateVector<vectorReal>(n_elem, "rho_e");
+  data.model_vp_element_ = allocateVector<dualVectorReal>(n_elem, "vp_e");
+  data.model_vs_element_ = allocateVector<dualVectorReal>(n_elem, "vs_e");
+  data.model_rho_element_ = allocateVector<dualVectorReal>(n_elem, "rho_e");
   for (int e = 0; e < n_elem; ++e) {
-    data.model_vp_element_(e) = 3000.0f;
-    data.model_vs_element_(e) = 1500.0f;
-    data.model_rho_element_(e) = 2000.0f;
+    data.model_vp_element_.view_host()(e) = 3000.0f;
+    data.model_vs_element_.view_host()(e) = 1500.0f;
+    data.model_rho_element_.view_host()(e) = 2000.0f;
   }
+  data.model_vp_element_.modify_host();
+  data.model_vs_element_.modify_host();
+  data.model_rho_element_.modify_host();
 
   ModelStructType model(data);
   EXPECT_FLOAT_EQ(model.getModelVpOnElement(0), 3000.0f);
@@ -874,14 +897,17 @@ TYPED_TEST(ModelStructTest, PerNodeMaterialArraysUsedWhenPopulated) {
 
   constexpr int Order = TestFixture::Order;
   int n_nodes = (Order * 2 + 1) * (Order * 2 + 1) * (Order * 2 + 1);
-  data.model_vp_node_ = allocateVector<vectorReal>(n_nodes, "vp_n");
-  data.model_vs_node_ = allocateVector<vectorReal>(n_nodes, "vs_n");
-  data.model_rho_node_ = allocateVector<vectorReal>(n_nodes, "rho_n");
+  data.model_vp_node_ = allocateVector<dualVectorReal>(n_nodes, "vp_n");
+  data.model_vs_node_ = allocateVector<dualVectorReal>(n_nodes, "vs_n");
+  data.model_rho_node_ = allocateVector<dualVectorReal>(n_nodes, "rho_n");
   for (int n = 0; n < n_nodes; ++n) {
-    data.model_vp_node_(n) = 2500.0f;
-    data.model_vs_node_(n) = 1200.0f;
-    data.model_rho_node_(n) = 1800.0f;
+    data.model_vp_node_.view_host()(n) = 2500.0f;
+    data.model_vs_node_.view_host()(n) = 1200.0f;
+    data.model_rho_node_.view_host()(n) = 1800.0f;
   }
+  data.model_vp_node_.modify_host();
+  data.model_vs_node_.modify_host();
+  data.model_rho_node_.modify_host();
 
   ModelStructType model(data);
   EXPECT_FLOAT_EQ(model.getModelVpOnNodes(0), 2500.0f);
@@ -905,14 +931,17 @@ TYPED_TEST(ModelStructTest, SetModelNodePropsUpdatesValues) {
 
   constexpr int Order = TestFixture::Order;
   int n_nodes = (Order * 2 + 1) * (Order * 2 + 1) * (Order * 2 + 1);
-  data.model_vp_node_ = allocateVector<vectorReal>(n_nodes, "vp_n");
-  data.model_vs_node_ = allocateVector<vectorReal>(n_nodes, "vs_n");
-  data.model_rho_node_ = allocateVector<vectorReal>(n_nodes, "rho_n");
+  data.model_vp_node_ = allocateVector<dualVectorReal>(n_nodes, "vp_n");
+  data.model_vs_node_ = allocateVector<dualVectorReal>(n_nodes, "vs_n");
+  data.model_rho_node_ = allocateVector<dualVectorReal>(n_nodes, "rho_n");
   for (int n = 0; n < n_nodes; ++n) {
-    data.model_vp_node_(n) = 1500.0f;
-    data.model_vs_node_(n) = 755.0f;
-    data.model_rho_node_(n) = 1.0f;
+    data.model_vp_node_.view_host()(n) = 1500.0f;
+    data.model_vs_node_.view_host()(n) = 755.0f;
+    data.model_rho_node_.view_host()(n) = 1.0f;
   }
+  data.model_vp_node_.modify_host();
+  data.model_vs_node_.modify_host();
+  data.model_rho_node_.modify_host();
 
   ModelStructType model(data);
   model.setModelNodeProps(0, 3000.0f, 1500.0f, 2000.0f);

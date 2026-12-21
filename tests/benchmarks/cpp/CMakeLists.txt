@@ -13,7 +13,7 @@ add_benchmark(bench_solver_fe_cartesian_struct_acoustic
    fun_solver
    fun_model
    fun_discretization
-   fun_utils
+   fun_acquisition
  THREADS
    1 2 4 8 16 32 64
  LABELS
@@ -30,7 +30,7 @@ add_benchmark(bench_solver_fe_cartesian_struct_elastic
    fun_solver
    fun_model
    fun_discretization
-   fun_utils
+   fun_acquisition
  THREADS
    1 2 4 8 16 32 64
  LABELS
@@ -48,7 +48,7 @@ add_benchmark(bench_solver_fe_cartesian_unstruct_acoustic
    fun_solver
    fun_model
    fun_discretization
-   fun_utils
+   fun_acquisition
  THREADS
    1 2 4 8 16 32 64
  LABELS
@@ -65,7 +65,7 @@ add_benchmark(bench_solver_fe_cartesian_unstruct_elastic
    fun_solver
    fun_model
    fun_discretization
-   fun_utils
+   fun_acquisition
  THREADS
    1 2 4 8 16 32 64
  LABELS
@@ -82,7 +82,7 @@ add_benchmark(bench_solver_acoustic
    fun_solver
    fun_model
    fun_discretization
-   fun_utils
+   fun_acquisition
  THREADS
    1
  LABELS
@@ -112,12 +112,79 @@ target_link_libraries(bench_solver_fe_cartesian_struct_elastic_pml
 target_include_directories(bench_solver_fe_cartesian_struct_elastic_pml
   PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
-    ${CMAKE_SOURCE_DIR}/src/solver/fe/impl/common/include
-    ${CMAKE_SOURCE_DIR}/src/solver/fe/impl/acoustic/include
-    ${CMAKE_SOURCE_DIR}/src/solver/fe/impl/elastic/include
+    ${CMAKE_SOURCE_DIR}/src/solver/impl/sem/common/include
+    ${CMAKE_SOURCE_DIR}/src/solver/impl/sem/acoustic/include
+    ${CMAKE_SOURCE_DIR}/src/solver/impl/sem/elastic/include
 )
 target_link_kokkos_if_enabled(bench_solver_fe_cartesian_struct_elastic_pml)
 set_target_properties(bench_solver_fe_cartesian_struct_elastic_pml
+  PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin/benchmarks
+)
+
+# ---------------------------------------------------------------------------
+# Regression harnesses: standalone executables (no google-benchmark). Each
+# prints a metrics block (time_s=, finite=, ...) and writes the final field as
+# raw float64 to the file passed as argv[1], so two runs are comparable field
+# by field. The build stays non-O3: the SEM solver has a latent use-after-free
+# that -O3 turns into a crash.
+# ---------------------------------------------------------------------------
+add_executable(proxy_sem_acoustic src/proxy_sem_acoustic.cc)
+target_include_directories(proxy_sem_acoustic
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_BINARY_DIR}/include
+)
+target_link_libraries(proxy_sem_acoustic
+  PRIVATE
+    fun_solver
+    fun_model
+    fun_discretization
+    fun_acquisition
+)
+target_link_kokkos_if_enabled(proxy_sem_acoustic)
+set_target_properties(proxy_sem_acoustic
+  PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin/benchmarks
+)
+
+add_executable(proxy_sem_elastic src/proxy_sem_elastic.cc)
+target_include_directories(proxy_sem_elastic
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_BINARY_DIR}/include
+)
+target_link_libraries(proxy_sem_elastic
+  PRIVATE
+    fun_solver
+    fun_model
+    fun_discretization
+    fun_acquisition
+)
+target_link_kokkos_if_enabled(proxy_sem_elastic)
+set_target_properties(proxy_sem_elastic
+  PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin/benchmarks
+)
+
+# TTI oracle: same fixed problem as proxy_sem_elastic, anisotropic tensors
+# (initElasticityTensors(kTTI) + setAnisotropyType(kTTI)). Guards the TTI
+# kernels the isotropic reference cannot see.
+add_executable(proxy_sem_elastic_tti src/proxy_sem_elastic_tti.cc)
+target_include_directories(proxy_sem_elastic_tti
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_BINARY_DIR}/include
+)
+target_link_libraries(proxy_sem_elastic_tti
+  PRIVATE
+    fun_solver
+    fun_model
+    fun_discretization
+    fun_acquisition
+)
+target_link_kokkos_if_enabled(proxy_sem_elastic_tti)
+set_target_properties(proxy_sem_elastic_tti
   PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin/benchmarks
 )

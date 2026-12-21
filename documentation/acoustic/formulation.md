@@ -336,11 +336,13 @@ quadratic), $v_p$ the local P velocity, $\kappa_{\max}$ the maximum coordinate s
   implemented PML therefore stretches only the stiffness operator (both gradients),
   a valid C-PML variant; the mass stretch is a higher-order correction that is not
   needed for the absorbing behaviour.
-- **Storage.** Coefficients are stored per node (`pmlCoefficients_`, 18 floats/node:
-  $d,\kappa,\alpha,c^0,c^1,c^2$ per direction). The memory variables are stored per element
+- **Storage.** Coefficients are stored per node (`pmlCoefficients_`, 9 floats/node:
+  $\kappa,c^0,c^1$ per direction; $d$, $\alpha$ and $c^2$ are consumed when
+  $c^0,c^1$ are built and never read back). The memory variables are stored per element
   per GLL point (`pmlMemoryVariables_`, $6\times(r+1)^3$ per element: $\psi$ and $\chi$,
   3 components each) because the gradient is element-local — a per-node storage would
-  race on shared nodes.
+  race on shared nodes. The array is compacted to PML elements, indexed through
+  `pmlMemIndex_`.
 - **Interaction with other boundaries.** In the PML region the sponge taper is set to 1
   (no double absorption) and the first-order absorbing BC of §2 is disabled (the PML
   replaces it). The free-surface condition is unaffected.
@@ -352,18 +354,24 @@ quadratic), $v_p$ the local P velocity, $\kappa_{\max}$ the maximum coordinate s
   runs, but the convolution is not time-reversed, so the PML is not strictly
   adjoint-consistent there. Forward-mode PML absorption is unaffected.
 
-### 7.4 CLI
+### 7.4 Configuration API
 
-```
---pml-size <meters>        PML thickness (0 = disabled, sponge used)
---pml-profile <N>          profile exponent (default 2)
---pml-reflection <R>       target reflection coefficient (default 1e-3)
---pml-alpha-max <a>        max frequency shift (default 0)
---pml-kappa-max <k>        max coordinate stretch (default 1)
+The PML is configured through the solver API, before `computeFEInit()`:
+
+```cpp
+solver.setPML(pml_size, /*profile=*/2.0f, /*reflection=*/1e-3f,
+              /*alpha_max=*/0.0f, /*kappa_max=*/1.0f, /*dt=*/dt);
 ```
 
-The PML is implemented for the acoustic and elastic physics; for acousto-elastic
-simulations the flags are ignored.
+`pml_size` is the PML thickness in each direction, in metres; a zero thickness in a
+direction disables the PML there. `dt` must be larger than zero for a non-trivial
+profile: with `dt = 0` the coefficients keep the identity values
+($c^0 = 1$, $c^1 = 0$) and the PML is inert. The former command-line options
+(`--pml-size`, `--pml-profile`, …) belonged to the standalone executable that the
+library transformation removed; only the API remains.
+
+The PML is implemented for the acoustic and elastic physics, and enabled on both from
+the same call. For acousto-elastic simulations the arguments are ignored.
 
 ### 7.5 Elastic C-PML
 
@@ -411,10 +419,11 @@ Implementation notes:
   gradient" step (`elasticFluxIsoFromH/VtiFromH/TtiFromH`) and the reference-to-physical
   gradient conversion; the PML path passes the stretched gradient directly to the
   `FromH` variants.
-- **Order support.** The elastic sum-factorization (Flat) kernel is only instantiated
-  for `ORDER <= kMaxOrderForFlatElastic` (= 1); higher orders use the Team kernel,
-  which has no PML variant. Requesting a PML at a higher order prints a warning and the
-  PML is not applied. (The acoustic PML works at all orders because the acoustic Flat
+- **Order support.** The elastic C-PML exists only in the sum-factorization (Flat)
+  kernel. An enabled PML overrides the order-based dispatch and routes the elastic
+  contribution through that kernel at every order, and a warning is printed above
+  `kMaxOrderForFlatElastic` (= 1), the highest order at which the flat kernel was
+  actually measured. (The acoustic PML works at all orders because the acoustic Flat
   kernel exists at all orders.)
 - **Interaction with other boundaries.** As for acoustic, the sponge taper is set to 1
   and the first-order absorbing BC is disabled in the PML region; the free-surface
