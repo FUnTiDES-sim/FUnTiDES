@@ -86,6 +86,14 @@ TEST_F(Gmsh3DReader, SharedRotatedFaceAndBoundaryPriority) {
     EXPECT_EQ(m.getNumberOfFaces(), 11);
   }
 }
+// One part of a partitioned mesh: its faces shared with the other parts are no boundary.
+TEST_F(Gmsh3DReader, InteriorFacesKeepTheFlagsOfTheOtherFaces) {
+  auto d = model::readGmsh3D(path, 3, {{10, {2, 1}}, {20, {3, 2}}},
+                             {{1, model::BoundaryFlag::Damping}, {2, model::BoundaryFlag::InteriorNode}});
+  for (int n = 0; n < d.n_node_; ++n)
+    EXPECT_EQ(d.boundaries_t_.view_host()(n),
+              d.nodes_coords_z_.view_host()(n) == 1 ? model::BoundaryFlag::Damping : model::BoundaryFlag::InteriorNode);
+}
 TEST_F(Gmsh3DReader, TrilinearWarpedHexGeometry) {
   auto text = meshText();
   auto pos = text.find("120 2 1 1");

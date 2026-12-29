@@ -9,6 +9,8 @@ namespace model {
 /// Reconstructs tensor-product GLL nodes, sharing vertices, edges and faces by topology.
 /// Positive Jacobians are checked on a (2*order+1)^3 reference grid (not a proof
 /// of positivity everywhere for a general warped trilinear cell).
+/// One part of a partitioned mesh: map the physical tag of the faces shared with the other
+/// parts to BoundaryFlag::InteriorNode, they are then no boundary of the domain.
 ModelUnstructData<float, int> readGmsh3D(const std::filesystem::path& file, int order,
                                          const std::map<int, GmshAcousticMaterial>& materials,
                                          const std::map<int, BoundaryFlag>& boundaries);

@@ -206,11 +206,16 @@ ModelUnstructData<float, int> readGmsh3D(const std::filesystem::path& file, int 
             for (int d = 0; d < 3; ++d) weight *= corners[v][d] ? t[d] : order - t[d];
             if (weight) key.emplace_back(h.vertices[v], weight);
           }
-          std::sort(key.begin(), key.end());
           auto p = interpolate(h, points, GLLPoints::get(order, i), GLLPoints::get(order, j), GLLPoints::get(order, k));
-          auto entry = shared.emplace(key, coordinates.size());
-          int id = entry.first->second;
-          if (entry.second) {
+          int id = coordinates.size();
+          bool added = true;
+          if (key.size() < 8) {  // a node inside the element is not shared: kept out of the map (memory)
+            std::sort(key.begin(), key.end());
+            auto entry = shared.emplace(std::move(key), id);
+            id = entry.first->second;
+            added = entry.second;
+          }
+          if (added) {
             coordinates.push_back(p);
             flags.push_back(BoundaryFlag::InteriorNode);
           }
@@ -220,6 +225,7 @@ ModelUnstructData<float, int> readGmsh3D(const std::filesystem::path& file, int 
             // A physical tag can be zero when explicitly mapped by the caller.
             if (on[f] && marked[f]) {
               auto flag = boundaries.at(boundary_tags[f]);
+              if (flag == BoundaryFlag::InteriorNode) continue;  // face shared with another part
               if (flags[id] != BoundaryFlag::Surface || flag == BoundaryFlag::Surface) flags[id] = flag;
             }
           }

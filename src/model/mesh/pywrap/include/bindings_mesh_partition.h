@@ -5,6 +5,8 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "mesh_partition.h"
@@ -60,6 +62,69 @@ inline void bind_mesh_partition(py::module_& m) {
         return out;
       },
       py::arg("data"), "Global index of the vertices of each element, shape (n_element, 4 or 8), Gmsh numbering.");
+}
+
+/// numpy copy of a node vector of the mesh data (host side).
+template <typename T, typename DualView>
+py::array_t<T> hostCopy(DualView view) {
+  if (view.need_sync_host()) view.sync_host();
+  auto const host = view.view_host();
+  py::array_t<T> out(static_cast<py::ssize_t>(host.extent(0)));
+  auto o = out.template mutable_unchecked<1>();
+  for (size_t i = 0; i < host.extent(0); ++i) o(i) = host(i);
+  return out;
+}
+
+/**
+ * @brief Registers node_index(), node_coordinates(), boundary_flags() and set_boundary_flags().
+ *
+ * Used when each rank reads its own part of a mesh: the nodes shared with the other parts and their
+ * boundary flags are found from the local arrays, before the model is built.
+ */
+inline void bind_mesh_data_access(py::module_& m) {
+  using Data = ModelUnstructData<float, int>;
+  m.def(
+      "node_index",
+      [](const Data& data) {
+        auto index = data.global_node_index_;
+        if (index.need_sync_host()) index.sync_host();
+        auto const nodes = index.view_host();
+        py::array_t<int> out({static_cast<py::ssize_t>(nodes.extent(0)), static_cast<py::ssize_t>(nodes.extent(1))});
+        auto o = out.mutable_unchecked<2>();
+        for (size_t e = 0; e < nodes.extent(0); ++e)
+          for (size_t q = 0; q < nodes.extent(1); ++q) o(e, q) = nodes(e, q);
+        return out;
+      },
+      py::arg("data"), "Node of each element point, shape (n_element, points per element), copy.");
+  m.def(
+      "node_coordinates",
+      [](const Data& data) {
+        return py::make_tuple(hostCopy<float>(data.nodes_coords_x_), hostCopy<float>(data.nodes_coords_y_),
+                              hostCopy<float>(data.nodes_coords_z_));
+      },
+      py::arg("data"), "Coordinates (x, y, z) of the nodes, copies.");
+  m.def(
+      "boundary_flags", [](const Data& data) { return hostCopy<int>(data.boundaries_t_); }, py::arg("data"),
+      "BoundaryFlag of each node, copy.");
+  m.def(
+      "set_boundary_flags",
+      [](Data& data, py::array_t<int, py::array::c_style | py::array::forcecast> nodes,
+         py::array_t<int, py::array::c_style | py::array::forcecast> flags) {
+        auto const n = nodes.unchecked<1>();
+        auto const f = flags.unchecked<1>();
+        if (n.shape(0) != f.shape(0)) throw std::invalid_argument("set_boundary_flags: one flag per node expected");
+        auto view = data.boundaries_t_;
+        if (view.need_sync_host()) view.sync_host();
+        auto host = view.view_host();
+        for (py::ssize_t i = 0; i < n.shape(0); ++i) {
+          if (n(i) < 0 || n(i) >= static_cast<int>(host.extent(0)))
+            throw std::out_of_range("set_boundary_flags: node " + std::to_string(n(i)));
+          host(n(i)) = f(i);
+        }
+        view.modify_host();
+        view.sync_device();
+      },
+      py::arg("data"), py::arg("nodes"), py::arg("flags"), "Change the BoundaryFlag of some nodes.");
 }
 
 }  // namespace model

@@ -219,6 +219,7 @@ ModelUnstructData<float, int> readGmsh2D(const std::filesystem::path& file, int 
   std::vector<BoundaryFlag> flags(coordinates.size(), BoundaryFlag::InteriorNode);
   for (const auto& item : boundary_edges) {
     auto flag = boundaries.at(item.second);
+    if (flag == BoundaryFlag::InteriorNode) continue;  // edge shared with another part
     auto apply = [&](int node) {
       if (flags[node] != BoundaryFlag::Surface || flag == BoundaryFlag::Surface) flags[node] = flag;
     };

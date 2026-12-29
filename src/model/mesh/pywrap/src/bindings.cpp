@@ -79,6 +79,7 @@ PYBIND11_MODULE(model, m) {
         py::arg("boundaries"));
 
   model::bind_mesh_partition(m);
+  model::bind_mesh_data_access(m);
 
   model::bind_modelbuilderbase<float, int>(m);
   model::bind_modelbuilderbase<double, int>(m);

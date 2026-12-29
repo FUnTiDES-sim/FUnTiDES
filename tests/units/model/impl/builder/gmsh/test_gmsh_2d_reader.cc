@@ -85,6 +85,18 @@ TEST_F(Gmsh2DReader, SparseTagsClockwiseQuadAndSharedGLLNodes) {
   }
 }
 
+// One part of a partitioned mesh: its edges shared with the other parts are no boundary.
+TEST_F(Gmsh2DReader, InteriorEdgesKeepTheFlagsOfTheOtherEdges) {
+  write();
+  auto d = model::readGmsh2D(path, 3, {{10, {1500, 1}}, {20, {3000, 2}}},
+                             {{1, model::BoundaryFlag::InteriorNode}, {2, model::BoundaryFlag::Damping}});
+  for (int n = 0; n < d.n_node_; ++n) {
+    float const x = d.nodes_coords_x_.view_host()(n), z = d.nodes_coords_z_.view_host()(n);
+    EXPECT_EQ(d.boundaries_t_.view_host()(n),
+              x == 0 || x == 2 || z == 0 ? model::BoundaryFlag::Damping : model::BoundaryFlag::InteriorNode);
+  }
+}
+
 TEST_F(Gmsh2DReader, RejectsUnsupportedFormatAndElementType) {
   auto text = mesh;
   text.replace(text.find("2.2 0 8"), 7, "4.1 0 8");
