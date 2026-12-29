@@ -14,6 +14,7 @@
 namespace gradient {
 namespace test {
 
+using test_utils::copyToHost;
 using test_utils::getAt;
 using test_utils::setAt;
 using test_utils::toHost;
@@ -715,17 +716,12 @@ static model::ModelUnstruct<float, int> makeUnstructMeshWithNodalModel(float del
     data.model_phi_node_.view_host()(lDof) = phi;
   }
   data.global_node_index_.modify_host();
-  data.nodes_coords_x_.modify_host();
-  data.nodes_coords_y_.modify_host();
-  data.nodes_coords_z_.modify_host();
-  data.model_vp_node_.modify_host();
-  data.model_vs_node_.modify_host();
-  data.model_rho_node_.modify_host();
-  data.model_delta_node_.modify_host();
-  data.model_epsilon_node_.modify_host();
-  data.model_gamma_node_.modify_host();
-  data.model_theta_node_.modify_host();
-  data.model_phi_node_.modify_host();
+  for (dualVectorReal* v :
+       {&data.nodes_coords_x_, &data.nodes_coords_y_, &data.nodes_coords_z_, &data.model_vp_node_, &data.model_vs_node_,
+        &data.model_rho_node_, &data.model_delta_node_, &data.model_epsilon_node_, &data.model_gamma_node_,
+        &data.model_theta_node_, &data.model_phi_node_}) {
+    v->modify_host();
+  }
   return model::ModelUnstruct<float, int>(data);
 }
 
@@ -766,38 +762,34 @@ TYPED_TEST(DifferentiatorElasticNodeUnstructTest, TtiModeOnIsotropicModelEqualsT
 
   GradientDataElastic iso(fwd, bwd, GradientElastic(this->gradRho, this->gradLambda, this->gradMu));
   diff.compute(mesh, iso, dt);
-  std::vector<float> gRho(TestFixture::kNumNodes), gLam(TestFixture::kNumNodes), gMu(TestFixture::kNumNodes);
-  auto h_grad_rho = toHost(this->gradRho), h_grad_lambda = toHost(this->gradLambda), h_grad_mu = toHost(this->gradMu);
-  for (int i = 0; i < TestFixture::kNumNodes; ++i) {
-    gRho[i] = h_grad_rho(i);
-    gLam[i] = h_grad_lambda(i);
-    gMu[i] = h_grad_mu(i);
-  }
+  auto const gRho = copyToHost(this->gradRho);
+  auto const gLam = copyToHost(this->gradLambda);
+  auto const gMu = copyToHost(this->gradMu);
   Kokkos::deep_copy(this->gradRho, 0.0f);
   Kokkos::deep_copy(this->gradLambda, 0.0f);
   Kokkos::deep_copy(this->gradMu, 0.0f);
 
   GradientDataElastic tti(fwd, bwd, GradientElastic(this->gradRho, this->gradLambda, this->gradMu), 0, -1, true);
   diff.compute(mesh, tti, dt);
-  h_grad_rho = toHost(this->gradRho);
-  h_grad_lambda = toHost(this->gradLambda);
-  h_grad_mu = toHost(this->gradMu);
+  auto const hRho = copyToHost(this->gradRho);
+  auto const hLam = copyToHost(this->gradLambda);
+  auto const hMu = copyToHost(this->gradMu);
 
   float scale = 0.0f;
-  for (int i = 0; i < TestFixture::kNumNodes; ++i) scale = std::fmax(scale, std::fabs(gLam[i]) + std::fabs(gMu[i]));
+  for (int i = 0; i < TestFixture::kNumNodes; ++i) scale = std::fmax(scale, std::fabs(gLam(i)) + std::fabs(gMu(i)));
   ASSERT_GT(scale, 0.0f);
   for (int i = 0; i < TestFixture::kNumNodes; ++i) {
     float const vp = mesh.getModelVpOnNodes(i), vs = mesh.getModelVsOnNodes(i), rho = mesh.getModelRhoOnNodes(i);
-    float const dVp = gLam[i] * 2.0f * rho * vp;
-    float const dVs = gLam[i] * (-4.0f * rho * vs) + gMu[i] * 2.0f * rho * vs;
-    float const dRho = gLam[i] * (vp * vp - 2.0f * vs * vs) + gMu[i] * vs * vs;
+    float const dVp = gLam(i) * 2.0f * rho * vp;
+    float const dVs = gLam(i) * (-4.0f * rho * vs) + gMu(i) * 2.0f * rho * vs;
+    float const dRho = gLam(i) * (vp * vp - 2.0f * vs * vs) + gMu(i) * vs * vs;
     // float32 rounding of terms of size |g| * (rho v) and |g| * v^2; scale guards nodes where they cancel
-    float const mag = std::fabs(gLam[i]) + std::fabs(gMu[i]) + 1e-3f * scale;
-    EXPECT_NEAR(h_grad_lambda(i), dVp, 1e-4f * mag * 4.0f * rho * vp) << "node " << i;
-    EXPECT_NEAR(h_grad_mu(i), dVs, 1e-4f * mag * 4.0f * rho * vp) << "node " << i;
+    float const mag = std::fabs(gLam(i)) + std::fabs(gMu(i)) + 1e-3f * scale;
+    EXPECT_NEAR(hLam(i), dVp, 1e-4f * mag * 4.0f * rho * vp) << "node " << i;
+    EXPECT_NEAR(hMu(i), dVs, 1e-4f * mag * 4.0f * rho * vp) << "node " << i;
     // gradient 0 keeps the kinetic term; the stiffness rho term is (vp g1 + vs g2) / (2 rho)
-    EXPECT_FLOAT_EQ(h_grad_rho(i), gRho[i]) << "node " << i;
-    float const euler = (vp * h_grad_lambda(i) + vs * h_grad_mu(i)) / (2.0f * rho);
+    EXPECT_FLOAT_EQ(hRho(i), gRho(i)) << "node " << i;
+    float const euler = (vp * hLam(i) + vs * hMu(i)) / (2.0f * rho);
     EXPECT_NEAR(euler, dRho, 1e-4f * mag * vp * vp) << "node " << i;
   }
 }
