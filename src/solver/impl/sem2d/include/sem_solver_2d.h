@@ -117,14 +117,18 @@ class SEMsolver2D : public Solver {
     spongeRate_ = allocateVector<dualVectorReal>(n, "spongeRate2D");
   }
 
+  void setSpongeDomain(const std::array<float, 3>& lower, const std::array<float, 3>& upper, float vmax) override {
+    sponge_domain_ = {true, lower, upper, vmax};
+  }
+
   /// Fills the sponge damping rates.
   void initFEarrays() override { initSpongeValues(); }
 
   /**
    * @brief Sponge damping rate per node (1/s), from sponge::dampingRate() along x and z (the
    * rates add up on the corners); d is the distance to the edges of the domain bounding box and
-   * vmax the largest velocity of the model. The taper exp(-rate dt) is computed at the first
-   * update with a new dt.
+   * vmax the largest velocity of the model, unless setSpongeDomain() gave those of the whole
+   * domain. The taper exp(-rate dt) is computed at the first update with a new dt.
    */
   void initSpongeValues() override {
     int const n = m_mesh.getNumberOfNodes();
@@ -138,7 +142,11 @@ class SEMsolver2D : public Solver {
       zmax = std::max<double>(zmax, m_mesh.nodeCoord(i, 2));
     }
     double vmax = 0.0;
-    if constexpr (IS_MODEL_ON_NODES) {
+    if (sponge_domain_.is_set) {
+      xmin = sponge_domain_.lower[0], xmax = sponge_domain_.upper[0];
+      zmin = sponge_domain_.lower[2], zmax = sponge_domain_.upper[2];
+      vmax = sponge_domain_.vmax;
+    } else if constexpr (IS_MODEL_ON_NODES) {
       for (int i = 0; i < n; ++i) vmax = std::max<double>(vmax, m_mesh.getModelVpOnNodes(i));
     } else {
       for (int e = 0; e < m_mesh.getNumberOfElements(); ++e)
@@ -351,6 +359,7 @@ class SEMsolver2D : public Solver {
   float spongeTaperDt_{-1.0f};
   vectorInt boundaryEdges_;  ///< element * 4 + local edge, for each boundary edge
   std::array<float, 3> sponge_size_{0, 0, 0};
+  sponge::Domain sponge_domain_;  ///< see setSpongeDomain()
   bool surface_sponge_{false};
   float taper_delta_{0};
   // Interface operator (see Solver::setInterfaceOperator()), per segment, side, point, node

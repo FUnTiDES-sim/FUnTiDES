@@ -89,6 +89,8 @@ inline void bind_solver_base(py::module_& m) {
       .def("compute_fe_init", &Solver::computeFEInit, py::arg("model"),
            py::arg("sponge_size") = std::array<float, 3>{0.0f, 0.0f, 0.0f}, py::arg("sponge_surface") = true,
            py::arg("taper_delta") = 0)
+      .def("set_sponge_domain", &Solver::setSpongeDomain, py::arg("lower"), py::arg("upper"), py::arg("vmax"),
+           "Box and largest P velocity of the whole domain, when the model is one part of it (before compute_fe_init).")
       .def("compute_one_step", &Solver::computeOneStep, py::arg("dt"), py::arg("time_sample"), py::arg("data"))
       .def("compute_forces", &Solver::computeForces, py::arg("dt"), py::arg("time_sample"), py::arg("data"))
       .def("update_solution_forward", &Solver::updateSolutionForward, py::arg("dt"), py::arg("data"))

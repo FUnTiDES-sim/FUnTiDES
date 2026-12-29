@@ -231,9 +231,9 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::ini
 /**
  * Sponge damping rate per node (1/s), from sponge::dampingRate() along x, y and z (the rates add
  * up on the edges and corners): d is the distance to the faces of the box [0, domainSize], vmax
- * the largest P-wave velocity of the model. With surface_sponge_, no sponge along the top face
- * (z = domainSize(2), the free surface). The taper exp(-rate dt) is computed by
- * updateSpongeTaper() at the first update with a new dt.
+ * the largest P-wave velocity of the model, unless setSpongeDomain() gave those of the whole
+ * domain. With surface_sponge_, no sponge along the top face (the free surface). The taper
+ * exp(-rate dt) is computed by updateSpongeTaper() at the first update with a new dt.
  */
 template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES, physicType PHYSICS>
 void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::initSpongeValues() {
@@ -246,8 +246,14 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::ini
     return;
   }
   // Computed on the host (the mesh accessors read its host copy), then copied to the device.
+  double lower[3] = {0.0, 0.0, 0.0};
+  double upper[3] = {m_mesh.domainSize(0), m_mesh.domainSize(1), m_mesh.domainSize(2)};
   double vmax = 0.0;
-  if constexpr (IS_MODEL_ON_NODES) {
+  if (sponge_domain_.is_set) {
+    std::copy(sponge_domain_.lower.begin(), sponge_domain_.lower.end(), lower);
+    std::copy(sponge_domain_.upper.begin(), sponge_domain_.upper.end(), upper);
+    vmax = sponge_domain_.vmax;
+  } else if constexpr (IS_MODEL_ON_NODES) {
     for (int n = 0; n < m_mesh.getNumberOfNodes(); n++) vmax = std::max<double>(vmax, m_mesh.getModelVpOnNodes(n));
   } else {
     for (int e = 0; e < m_mesh.getNumberOfElements(); e++) vmax = std::max<double>(vmax, m_mesh.getModelVpOnElement(e));
@@ -258,9 +264,9 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::ini
     const double x = m_mesh.nodeCoord(n, 0);
     const double y = m_mesh.nodeCoord(n, 1);
     const double z = m_mesh.nodeCoord(n, 2);
-    const double dx = std::min<double>(m_mesh.domainSize(0) - x, x);
-    const double dy = std::min<double>(m_mesh.domainSize(1) - y, y);
-    const double dz = surface_sponge_ ? z : std::min<double>(m_mesh.domainSize(2) - z, z);
+    const double dx = std::min(upper[0] - x, x - lower[0]);
+    const double dy = std::min(upper[1] - y, y - lower[1]);
+    const double dz = surface_sponge_ ? z - lower[2] : std::min(upper[2] - z, z - lower[2]);
     rate_host(n) = static_cast<float>(sponge::dampingRate(dx, sponge_size_[0], vmax, taper_delta_) +
                                       sponge::dampingRate(dy, sponge_size_[1], vmax, taper_delta_) +
                                       sponge::dampingRate(dz, sponge_size_[2], vmax, taper_delta_));

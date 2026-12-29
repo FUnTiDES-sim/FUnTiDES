@@ -117,6 +117,11 @@ class SEMsolverAcoustoElastic : public Solver {
   void computeFEInit(model::ModelApi<float, int>& mesh, const std::array<float, 3>& sponge_size,
                      const bool surface_sponge, const float taper_delta) override;
 
+  void setSpongeDomain(const std::array<float, 3>& lower, const std::array<float, 3>& upper, float vmax) override {
+    m_acoustic_solver_.setSpongeDomain(lower, upper, vmax);
+    m_elastic_solver_.setSpongeDomain(lower, upper, vmax);
+  }
+
   /**
    * @brief Perform one coupled time step in serial (non-distributed) mode.
    *

@@ -17,6 +17,7 @@
 #include "sem_enums.h"
 #include "sem_solver_data.h"
 #include "solver.h"
+#include "sponge_profile.h"
 
 namespace solver {
 
@@ -82,6 +83,10 @@ class SEMsolver : public Solver {
   vectorReal getSpongeTaperCoeff() const { return spongeTaperCoeff_.view_device(); }
 
   vectorReal& getForceVector(int c) override { return workVectorsGlobal_[c]; }
+
+  void setSpongeDomain(const std::array<float, 3>& lower, const std::array<float, 3>& upper, float vmax) override {
+    sponge_domain_ = {true, lower, upper, vmax};
+  }
 
   void computeFEInit(model::ModelApi<float, int>& mesh, const std::array<float, 3>& sponge_size,
                      const bool surface_sponge, const float taper_delta) override;
@@ -442,6 +447,7 @@ class SEMsolver : public Solver {
   bool cttiNodesReady_ = false;
 
   float sponge_size_[3];
+  sponge::Domain sponge_domain_;  ///< See setSpongeDomain().
   bool surface_sponge_;
   float taper_delta_;
   model::AnisotropyType anisotropyType_ = model::AnisotropyType::kIso;

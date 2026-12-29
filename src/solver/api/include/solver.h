@@ -73,6 +73,26 @@ class Solver {
   virtual void computeFEInit(model::ModelApi<float, int>& mesh, const std::array<float, 3>& sponge_size,
                              const bool surface_sponge, const float taper_delta_) = 0;
 
+  /**
+   * @brief Give the sponge the box and the largest velocity of the whole domain, when the mesh
+   * is one part of it (domain decomposition).
+   *
+   * Without this call they are those of the mesh given to computeFEInit(): a part would then get
+   * sponge layers along its interfaces and its own damping rate. Used by the following calls of
+   * computeFEInit(); call it again if the largest velocity of the model changes.
+   *
+   * @param[in] lower Smallest coordinates of the nodes of the whole domain (m).
+   * @param[in] upper Largest coordinates of the nodes of the whole domain (m).
+   * @param[in] vmax Largest P-wave velocity of the whole domain (m/s).
+   * @throws std::runtime_error if the solver has no sponge.
+   */
+  virtual void setSpongeDomain(const std::array<float, 3>& lower, const std::array<float, 3>& upper, float vmax) {
+    (void)lower;
+    (void)upper;
+    (void)vmax;
+    throw std::runtime_error("setSpongeDomain: this solver has no sponge layers");
+  }
+
   /** @brief Fill the arrays allocated by allocateFEarrays(). */
   virtual void initFEarrays() = 0;
 

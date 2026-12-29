@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 /**
@@ -23,6 +24,14 @@
  * On a corner, the rates of the two (three) sponges add up.
  */
 namespace sponge {
+
+/// Whole domain seen by the sponge, when the mesh of the solver is one part of it.
+struct Domain {
+  bool is_set = false;           ///< false: domain and velocity of the mesh of the solver
+  std::array<float, 3> lower{};  ///< Smallest node coordinates (m)
+  std::array<float, 3> upper{};  ///< Largest node coordinates (m)
+  float vmax = 0.0f;             ///< Largest P-wave velocity (m/s)
+};
 
 /// Attenuation used when the requested one is not in (0, 1).
 inline constexpr double kDefaultReflection = 1e-2;

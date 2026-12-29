@@ -124,6 +124,15 @@ if(COMPILE_DG)
   unset(_target)
 endif()
 
+# Sponge of the parts of a partitioned mesh, 2-D and 3-D
+add_gtest(sem_partition_sponge_test
+  impl/sem/common/test_partition_sponge.cc
+  "fun_solver;fun_model;fun_parallel"
+)
+if(COMPILE_SEM_2D)
+  target_compile_definitions(sem_partition_sponge_test PRIVATE COMPILE_SEM_2D)
+endif()
+
 if(USE_MPI)
 add_executable(test_mpi_partitioning test_mpi_partitioning.cc)
 target_link_libraries(test_mpi_partitioning
