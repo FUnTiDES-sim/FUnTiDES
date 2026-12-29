@@ -5,6 +5,7 @@
 
 #include <KokkosExp_InterOp.hpp>
 
+#include <cstdint>
 #include <stdexcept>
 
 #include "data_type_kokkos.h"
@@ -34,12 +35,34 @@ struct ScatterAddNodesFunctor {
 };
 
 /**
+ * @brief Replaces field(nodes(i)) by the sum of the parts of all the ranks holding this node, on the device.
+ *
+ * The parts of node i are listed in entries offsets(i) to offsets(i + 1) - 1 of sources: an index into
+ * received, or -1 for the value of this rank. They are added in the order of the list: with the same
+ * order on every rank, the copies of a node hold the same float value.
+ */
+struct SumSharedNodesFunctor {
+  vectorReal field;
+  vectorInt nodes;
+  vectorInt offsets;
+  vectorInt sources;
+  vectorReal received;
+  KOKKOS_INLINE_FUNCTION void operator()(const int i) const {
+    auto const own = field(nodes(i));
+    typename vectorReal::non_const_value_type total = 0;
+    for (int k = offsets(i); k < offsets(i + 1); ++k) total += sources(k) < 0 ? own : received(sources(k));
+    field(nodes(i)) = total;
+  }
+};
+
+/**
  * @brief Binds the device-side packing used to sum a nodal field across MPI ranks.
  *
  * Without unified memory, the host cannot read a device view. To sum a field at the nodes shared
- * with a neighbour rank, Python gathers the values at these nodes into a small device buffer,
- * copies the buffer to the host (kokkos.deep_copy), exchanges it, copies the received values back
- * and adds them with scatter_add_nodes. Only the buffers cross the bus, not the whole field.
+ * with a neighbour rank, Python gathers the values at these nodes into a small device buffer and
+ * exchanges it, then sum_shared_nodes (or scatter_add_nodes) adds the received values. The buffers
+ * are copied through the host (kokkos.deep_copy), or given to a CUDA-aware MPI by their address
+ * (data_address): nothing then goes through the host.
  */
 inline void bind_node_exchange(py::module_& m) {
   m.def(
@@ -64,6 +87,23 @@ inline void bind_node_exchange(py::module_& m) {
       },
       py::arg("field"), py::arg("nodes"), py::arg("values"),
       "field[nodes[i]] += values[i], computed on the device. The node indices must be distinct.");
+  m.def(
+      "sum_shared_nodes",
+      [](PyVectorReal& field, const PyVectorInt& nodes, const PyVectorInt& offsets, const PyVectorInt& sources,
+         const PyVectorReal& received) {
+        if (offsets.extent(0) != nodes.extent(0) + 1) {
+          throw std::invalid_argument("sum_shared_nodes: offsets must have one more entry than nodes");
+        }
+        Kokkos::parallel_for("sum_shared_nodes", nodes.extent(0),
+                             SumSharedNodesFunctor{field, nodes, offsets, sources, received});
+        Kokkos::fence();
+      },
+      py::arg("field"), py::arg("nodes"), py::arg("offsets"), py::arg("sources"), py::arg("received"),
+      "field[nodes[i]] = sum over k in [offsets[i], offsets[i+1]) of received[sources[k]], or of the present value "
+      "of the field where sources[k] < 0; added in this order, on the device. The node indices must be distinct.");
+  m.def(
+      "data_address", [](const PyVectorReal& view) { return reinterpret_cast<std::uintptr_t>(view.data()); },
+      py::arg("view"), "Address of the first value, in the memory space of the view: device memory on a GPU build.");
 }
 
 }  // namespace solver
