@@ -1,4 +1,5 @@
 set(PARALLEL_TEST_SOURCES
+  test_mesh_partition.cc
   test_topology_factory.cc
 )
 

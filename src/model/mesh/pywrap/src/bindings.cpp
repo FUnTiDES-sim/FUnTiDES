@@ -8,6 +8,7 @@
 
 #include "bindings_builder.h"
 #include "bindings_face_connectivity.h"
+#include "bindings_mesh_partition.h"
 #include "bindings_model.h"
 #include "bindings_partionner.h"
 #include "gmsh_3d_reader.h"
@@ -76,6 +77,8 @@ PYBIND11_MODULE(model, m) {
         py::arg("boundaries"));
   m.def("read_gmsh_2d", &model::readGmsh2D, py::arg("file"), py::arg("order"), py::arg("materials"),
         py::arg("boundaries"));
+
+  model::bind_mesh_partition(m);
 
   model::bind_modelbuilderbase<float, int>(m);
   model::bind_modelbuilderbase<double, int>(m);

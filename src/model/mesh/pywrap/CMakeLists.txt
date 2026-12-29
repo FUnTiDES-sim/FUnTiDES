@@ -7,7 +7,7 @@ if(ENABLE_PYWRAP)
       ${CMAKE_SOURCE_DIR}/external/pykokkos-base/include
   )
 
-target_link_libraries(model PUBLIC fun_model)
+target_link_libraries(model PUBLIC fun_model fun_parallel)
 
   configure_python_module(model)
 endif()
