@@ -60,15 +60,13 @@ BENCHMARK_TEMPLATE_METHOD_F(AcousticFixture, OneStep)
 
   BenchmarkArrays arrays(this->n_rhs, this->n_time_steps, this->n_dof, model->getNumberOfPointsPerElement());
 
-  arrays.rhsElement(0) = this->ex / 2 + this->ey / 2 * this->ex + this->ez / 2 * this->ey * this->ex;
-  arrays.rhsElement(1) = this->ex / 3 + this->ey / 2 * this->ex + this->ez / 2 * this->ey * this->ex;
+  setRhsElements(arrays.rhsElement, {this->ex / 2 + this->ey / 2 * this->ex + this->ez / 2 * this->ey * this->ex,
+                                     this->ex / 3 + this->ey / 2 * this->ex + this->ez / 2 * this->ey * this->ex});
 
   SourceTimeFunction myUtils;
   float const tpeak = 1.0f / this->f0;
   std::vector<float> sourceTerm = myUtils.computeSourceTerm(this->n_time_steps, this->dt, this->f0, 2, tpeak);
-  for (int j = 0; j < this->n_time_steps; j++) {
-    arrays.rhsTerm(0, j) = sourceTerm[j];
-  }
+  setRhsTerm(arrays.rhsTerm, sourceTerm);
 
   auto wavefield = WavefieldAcoustic(arrays.pnGlobalPrev, arrays.pnGlobalCurr);
   auto rhs = RhsAcoustic(arrays.rhsTerm, arrays.rhsElement, arrays.rhsWeights);

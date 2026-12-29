@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "bench_macros.h"
+#include "bench_solver_common.h"
 #include "cartesian_struct_builder.h"
 #include "data_type.h"
 #include "model.h"
@@ -32,7 +33,7 @@ struct BuilderConfig {
 
 // Base Template fixture for the benchmarks
 template <typename T>
-class SolverStructFixture : public benchmark::Fixture {
+class SolverStructFixture : public SolverFixtureBase {
  protected:
   // Avoid hiding warnings for overloaded virtual functions
   using benchmark::Fixture::SetUp;

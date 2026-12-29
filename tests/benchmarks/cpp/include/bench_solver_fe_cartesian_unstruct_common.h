@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "bench_macros.h"
+#include "bench_solver_common.h"
 #include "cartesian_unstruct_builder.h"
 #include "data_type.h"
 #include "model.h"
@@ -33,7 +34,7 @@ struct BuilderConfig {
 
 // Base Template fixture for the benchmarks
 template <typename T>
-class SolverUnstructFixture : public benchmark::Fixture {
+class SolverUnstructFixture : public SolverFixtureBase {
   using benchmark::Fixture::SetUp;
   using benchmark::Fixture::TearDown;
 

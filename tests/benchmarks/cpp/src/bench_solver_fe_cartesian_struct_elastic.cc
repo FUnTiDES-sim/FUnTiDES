@@ -74,17 +74,15 @@ BENCHMARK_TEMPLATE_METHOD_F(ElasticFixture, OneStep)
 
   BenchmarkArrays arrays(this->n_rhs, this->n_time_steps, this->n_dof, model->getNumberOfPointsPerElement());
 
-  arrays.rhsElement(0) = this->ex / 2 + this->ey / 2 * this->ex + this->ez / 2 * this->ey * this->ex;
-  arrays.rhsElement(1) = this->ex / 3 + this->ey / 2 * this->ex + this->ez / 2 * this->ey * this->ex;
+  setRhsElements(arrays.rhsElement, {this->ex / 2 + this->ey / 2 * this->ex + this->ez / 2 * this->ey * this->ex,
+                                     this->ex / 3 + this->ey / 2 * this->ex + this->ez / 2 * this->ey * this->ex});
 
   SourceTimeFunction myUtils;
   float const tpeak = 1.0f / this->f0;
   std::vector<float> sourceTerm = myUtils.computeSourceTerm(this->n_time_steps, this->dt, this->f0, 2, tpeak);
-  for (int j = 0; j < this->n_time_steps; j++) {
-    arrays.rhsTermx(0, j) = sourceTerm[j];
-    arrays.rhsTermy(0, j) = sourceTerm[j];
-    arrays.rhsTermz(0, j) = sourceTerm[j];
-  }
+  setRhsTerm(arrays.rhsTermx, sourceTerm);
+  setRhsTerm(arrays.rhsTermy, sourceTerm);
+  setRhsTerm(arrays.rhsTermz, sourceTerm);
 
   auto wavefield = WavefieldElastic(arrays.uxnGlobalPrev, arrays.uynGlobalPrev, arrays.uznGlobalPrev,
                                     arrays.uxnGlobalCurr, arrays.uynGlobalCurr, arrays.uznGlobalCurr);
