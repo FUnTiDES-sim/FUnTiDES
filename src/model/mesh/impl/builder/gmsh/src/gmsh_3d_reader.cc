@@ -67,6 +67,14 @@ ModelUnstructData<float, int> readGmsh3D(const std::filesystem::path& file, int 
     require(
         item.second.vp > 0 && item.second.rho > 0 && std::isfinite(item.second.vp) && std::isfinite(item.second.rho),
         "materials must have finite positive velocity and density");
+  auto const n_solid = std::count_if(materials.begin(), materials.end(), [](auto& m) { return m.second.vs != 0; });
+  bool const elastic = n_solid > 0;
+  require(!elastic || n_solid == static_cast<long>(materials.size()),
+          "acoustic (vs = 0) and elastic materials in the same mesh are not supported");
+  for (const auto& item : materials)
+    require(
+        !elastic || (item.second.vs > 0 && 3 * item.second.vp * item.second.vp > 4 * item.second.vs * item.second.vs),
+        "elastic materials must have vs > 0 and vp^2 > 4/3 vs^2");
   std::ifstream in(file);
   require(bool(in), "cannot open " + file.string());
   std::map<Tag, Point> points;
@@ -254,7 +262,7 @@ ModelUnstructData<float, int> readGmsh3D(const std::filesystem::path& file, int 
   d.ly_ = maxy - miny;
   d.lz_ = maxz - minz;
   d.isModelOnNodes_ = false;
-  d.isElastic_ = false;
+  d.isElastic_ = elastic;
   d.global_node_index_ = allocateArray2D<dualArrayInt>(d.n_element_, npe, "Gmsh GLL connectivity");
   d.nodes_coords_x_ = allocateVector<dualVectorReal>(d.n_node_, "Gmsh x");
   d.nodes_coords_y_ = allocateVector<dualVectorReal>(d.n_node_, "Gmsh y");
@@ -262,6 +270,13 @@ ModelUnstructData<float, int> readGmsh3D(const std::filesystem::path& file, int 
   d.boundaries_t_ = allocateVector<dualVectorInt>(d.n_node_, "Gmsh boundaries");
   d.model_vp_element_ = allocateVector<dualVectorReal>(d.n_element_, "Gmsh velocity");
   d.model_rho_element_ = allocateVector<dualVectorReal>(d.n_element_, "Gmsh density");
+  if (elastic) {
+    d.model_vs_element_ = allocateVector<dualVectorReal>(d.n_element_, "Gmsh S velocity");
+    // Zero: isotropic
+    for (auto* v : {&d.model_delta_element_, &d.model_epsilon_element_, &d.model_gamma_element_,
+                    &d.model_theta_element_, &d.model_phi_element_})
+      *v = allocateVector<dualVectorReal>(d.n_element_, "Gmsh anisotropy");
+  }
   for (int n = 0; n < d.n_node_; ++n) {
     d.nodes_coords_x_.view_host()(n) = coordinates[n].x;
     d.nodes_coords_y_.view_host()(n) = coordinates[n].y;
@@ -273,10 +288,12 @@ ModelUnstructData<float, int> readGmsh3D(const std::filesystem::path& file, int 
     const auto& mat = materials.at(hexes[e].material);
     d.model_vp_element_.view_host()(e) = mat.vp;
     d.model_rho_element_.view_host()(e) = mat.rho;
+    if (elastic) d.model_vs_element_.view_host()(e) = mat.vs;
   }
   for (auto* v :
        {&d.nodes_coords_x_, &d.nodes_coords_y_, &d.nodes_coords_z_, &d.model_vp_element_, &d.model_rho_element_})
     v->modify_host();
+  if (elastic) d.model_vs_element_.modify_host();
   d.global_node_index_.modify_host();
   d.boundaries_t_.modify_host();
   return d;

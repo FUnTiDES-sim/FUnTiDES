@@ -3,7 +3,8 @@
 #include "gmsh_2d_reader.h"
 namespace model {
 /// Import conforming straight-sided Hex8 volumes (MSH 2.2 ASCII, type 5).
-/// Physical volumes select acoustic materials; physical Q4 surfaces select boundaries.
+/// Physical volumes select materials; physical Q4 surfaces select boundaries.
+/// The model is acoustic if every vs is 0, elastic if every vs is positive; a mixture is rejected.
 /// Lines and points are ignored. All external faces must be marked. Internal
 /// physical surfaces, mixed cells, high-order geometry and inverted cells are rejected.
 /// Reconstructs tensor-product GLL nodes, sharing vertices, edges and faces by topology.

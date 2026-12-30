@@ -94,6 +94,21 @@ TEST_F(Gmsh3DReader, InteriorFacesKeepTheFlagsOfTheOtherFaces) {
     EXPECT_EQ(d.boundaries_t_.view_host()(n),
               d.nodes_coords_z_.view_host()(n) == 1 ? model::BoundaryFlag::Damping : model::BoundaryFlag::InteriorNode);
 }
+TEST_F(Gmsh3DReader, ElasticMaterials) {
+  std::map<int, model::BoundaryFlag> const sides{{1, model::BoundaryFlag::Surface}, {2, model::BoundaryFlag::Damping}};
+  EXPECT_FALSE(read().isElastic_);
+  auto d = model::readGmsh3D(path, 2, {{10, {2, 1, 1}}, {20, {3, 2, 1.5f}}}, sides);
+  EXPECT_TRUE(d.isElastic_);
+  ASSERT_EQ(d.model_vs_element_.extent(0), 2u);
+  for (int e = 0; e < 2; ++e) {
+    bool const first = d.model_vp_element_.view_host()(e) == 2;
+    EXPECT_FLOAT_EQ(d.model_vs_element_.view_host()(e), first ? 1.0f : 1.5f);
+    EXPECT_FLOAT_EQ(d.model_delta_element_.view_host()(e), 0.0f);
+  }
+  // Fluid and solid in the same mesh, negative bulk modulus
+  EXPECT_THROW(model::readGmsh3D(path, 2, {{10, {2, 1, 1}}, {20, {3, 2}}}, sides), std::runtime_error);
+  EXPECT_THROW(model::readGmsh3D(path, 2, {{10, {2, 1, 1.9f}}, {20, {3, 2, 1}}}, sides), std::runtime_error);
+}
 TEST_F(Gmsh3DReader, TrilinearWarpedHexGeometry) {
   auto text = meshText();
   auto pos = text.find("120 2 1 1");

@@ -38,6 +38,7 @@ ModelUnstructData<float, int> readGmsh2D(const std::filesystem::path& file, int 
     require(
         item.second.vp > 0 && item.second.rho > 0 && std::isfinite(item.second.vp) && std::isfinite(item.second.rho),
         "materials must have finite positive velocity and density");
+  for (const auto& item : materials) require(item.second.vs == 0, "2-D models are acoustic: vs must be 0");
   std::ifstream in(file);
   require(bool(in), "cannot open " + file.string());
   std::map<Tag, Point> points;

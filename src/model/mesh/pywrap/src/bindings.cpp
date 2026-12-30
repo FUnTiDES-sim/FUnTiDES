@@ -67,10 +67,12 @@ PYBIND11_MODULE(model, m) {
   model::bind_modelunstructdata<double, long>(m);
 
   py::class_<model::GmshAcousticMaterial>(m, "GmshAcousticMaterial")
-      .def(py::init([](float vp, float rho) {
-             return model::GmshAcousticMaterial{vp, rho};
+      .def(py::init([](float vp, float rho, float vs) {
+             return model::GmshAcousticMaterial{vp, rho, vs};
            }),
-           py::arg("vp"), py::arg("rho") = 1.0f)
+           py::arg("vp"), py::arg("rho") = 1.0f, py::arg("vs") = 0.0f,
+           "vs = 0: acoustic. A 3-D mesh whose materials all have vs > 0 gives an elastic model.")
+      .def_readwrite("vs", &model::GmshAcousticMaterial::vs)
       .def_readwrite("vp", &model::GmshAcousticMaterial::vp)
       .def_readwrite("rho", &model::GmshAcousticMaterial::rho);
   m.def("read_gmsh_3d", &model::readGmsh3D, py::arg("file"), py::arg("order"), py::arg("materials"),
