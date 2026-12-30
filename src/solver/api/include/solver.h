@@ -221,6 +221,44 @@ class Solver {
    */
   virtual void computeForces(const float& dt, const int& timeSample, DataStruct& data) = 0;
 
+  /// @return True if computeForcesBegin() and computeForcesEnd() are available.
+  virtual bool hasSplitForces() const { return false; }
+
+  /**
+   * @brief computeForces() in two parts, to compute while the ranks exchange their shared nodes: first part.
+   *
+   * Zeroes the force vectors, then adds the sources (all of them) and the stiffness of the listed elements.
+   * With every element touching a node shared with another rank in the list, the values of the shared nodes are
+   * final on return and can be sent while computeForcesEnd() computes the other elements.
+   *
+   * @param[in] dt Time step.
+   * @param[in] timeSample Time sample index into the source terms.
+   * @param[in] data Solver data providing the current fields and the sources.
+   * @param[in] elements Distinct elements, not checked. Give the same view at each step: the solver keeps tables
+   * of the last two lists.
+   * @throws std::runtime_error If the solver does not support it (default), see hasSplitForces().
+   */
+  virtual void computeForcesBegin(const float& dt, const int& timeSample, DataStruct& data, const vectorInt& elements) {
+    (void)dt, (void)timeSample, (void)data, (void)elements;
+    throw std::runtime_error("computeForcesBegin: not supported by this solver");
+  }
+
+  /**
+   * @brief Second part of computeForces(): adds the stiffness of the elements that were not given to
+   * computeForcesBegin().
+   *
+   * On a GPU, returns as soon as the computation is launched. Kernels launched afterwards run after it; the host
+   * must call Kokkos::fence() before reading the force vectors.
+   *
+   * @param[in] data Same as in computeForcesBegin().
+   * @param[in] elements The other elements of the mesh, see computeForcesBegin().
+   * @throws std::runtime_error If the solver does not support it (default), see hasSplitForces().
+   */
+  virtual void computeForcesEnd(DataStruct& data, const vectorInt& elements) {
+    (void)data, (void)elements;
+    throw std::runtime_error("computeForcesEnd: not supported by this solver");
+  }
+
   /**
    * @brief Second phase of a forward time step: compute the next time level
    * from the mass matrix and the assembled force vectors, and write it into

@@ -93,6 +93,17 @@ class SEMsolver2DLocalTimeStep : public SEMsolver2D<ORDER, IS_MODEL_ON_NODES> {
   /// R = K u - F_n, source samples 2n - 1, 2n, 2n + 1 at the fine step (see the class notes).
   /// @throws std::out_of_range If a source has no sample 2n + 1.
   void computeForces(const float& dt, const int& timeSample, Solver::DataStruct& data) override;
+  /// The fine correction needs the assembled forces: no computation in two parts.
+  bool hasSplitForces() const override { return false; }
+  /// @throws std::runtime_error Always, see hasSplitForces().
+  void computeForcesBegin(const float& dt, const int& timeSample, Solver::DataStruct& data,
+                          const vectorInt& elements) override {
+    Solver::computeForcesBegin(dt, timeSample, data, elements);
+  }
+  /// @throws std::runtime_error Always, see hasSplitForces().
+  void computeForcesEnd(Solver::DataStruct& data, const vectorInt& elements) override {
+    Solver::computeForcesEnd(data, elements);
+  }
   void updateSolutionForward(const float& dt, Solver::DataStruct& data) override;
   void computeOneStep(const float& dt, const int& timeSample, Solver::DataStruct& data) override {
     computeForces(dt, timeSample, data);

@@ -236,6 +236,28 @@ class SEMsolver2D : public Solver {
     }
   }
 
+  bool hasSplitForces() const override { return true; }
+
+  /// The interface operator is applied here, for all the segments.
+  void computeForcesBegin(const float& dt, const int& timeSample, DataStruct& data,
+                          const vectorInt& elements) override {
+    auto& myData = dynamic_cast<DataType&>(data);
+    resetGlobalVectors(m_mesh.getNumberOfNodes());
+    FENCE
+    applyRHSTerm(timeSample, dt, myData);
+    FENCE
+    if (elements.extent(0) > 0) computeElementContributions(myData, elements);
+    FENCE
+    if (nInterfaceSegments_ > 0) {
+      applyInterfaceOperator(myData);
+      FENCE
+    }
+  }
+
+  void computeForcesEnd(DataStruct& data, const vectorInt& elements) override {
+    if (elements.extent(0) > 0) computeElementContributions(dynamic_cast<DataType&>(data), elements);
+  }
+
   /**
    * @brief Store the interface operator (see Solver::setInterfaceOperator()).
    * @throws std::invalid_argument If the sizes do not match or a node index is out of range.
@@ -287,8 +309,9 @@ class SEMsolver2D : public Solver {
   /// Subtracts the weighted source terms of the time sample from the force vector.
   void applyRHSTerm(int timeSample, float dt, const DataType& data);
 
-  /// Adds the stiffness operator applied to the current field to the force vector.
-  void computeElementContributions(const DataType& data);
+  /// Adds the stiffness operator applied to the current field to the force vector, for the listed elements
+  /// (empty list: all the elements).
+  void computeElementContributions(const DataType& data, const vectorInt& elements = vectorInt());
 
   /**
    * @brief Verlet update of every node from the force vector:
@@ -464,12 +487,17 @@ void SEMsolver2D<ORDER, IS_MODEL_ON_NODES>::applyRHSTerm(int timeSample, float, 
 }
 
 template <int ORDER, bool IS_MODEL_ON_NODES>
-void SEMsolver2D<ORDER, IS_MODEL_ON_NODES>::computeElementContributions(const DataType& data) {
+void SEMsolver2D<ORDER, IS_MODEL_ON_NODES>::computeElementContributions(const DataType& data,
+                                                                      const vectorInt& elements) {
   auto mesh = m_mesh;
   auto work = workVectorGlobal_;
   auto field = data.getCurrentField(0);
+  auto list = elements;
+  bool const list_on = list.extent(0) > 0;
+  int const n_iter = list_on ? static_cast<int>(list.extent(0)) : mesh.getNumberOfElements();
   Kokkos::parallel_for(
-      "SEM2D stiffness", Kokkos::RangePolicy<>(0, mesh.getNumberOfElements()), KOKKOS_LAMBDA(const int e) {
+      "SEM2D stiffness", Kokkos::RangePolicy<>(0, n_iter), KOKKOS_LAMBDA(const int i_elem) {
+        int const e = list_on ? list(i_elem) : i_elem;
         real_t u[kPointsPerElement];
         real_t v[kPointsPerElement];
         int nodes[kPointsPerElement];

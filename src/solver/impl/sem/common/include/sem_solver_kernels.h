@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdlib>
+#include <utility>
 
 #include "Integrals.h"
 #include "elastic_flux.h"
@@ -35,8 +36,7 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::pre
   zDeformedReady_ = true;
   zDeformedEnabled_ = false;
   zDeformedGeom_ = vectorReal();
-  zDeformedNodes_ = vectorInt();
-  zDeformedNodesList_ = vectorInt();
+  zDeformedNodes_ = {};
   zDeformedInvRhoNodes_ = vectorReal();
   zDeformedBasisTab_ = vectorReal();
 
@@ -102,9 +102,14 @@ int const* SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS
   bool const list_on = m_list_mode_;
   int const n_visited = list_on ? m_n_elem_list_ : m_mesh.getNumberOfElements();
   int const* list_key = list_on ? m_elem_list_.data() : nullptr;
-  if (zDeformedNodes_.extent(0) == static_cast<size_t>(n_visited) * kPointsPerElement &&
-      zDeformedNodesList_.data() == list_key && zDeformedNodesElementMajor_ == element_major)
-    return zDeformedNodes_.data();
+  auto const is_current = [&](ZDeformedNodes const& table) {
+    return table.nodes.extent(0) == static_cast<size_t>(n_visited) * kPointsPerElement &&
+           table.list.data() == list_key && table.element_major == element_major;
+  };
+  if (is_current(zDeformedNodes_[0])) return zDeformedNodes_[0].nodes.data();
+  std::swap(zDeformedNodes_[0], zDeformedNodes_[1]);
+  if (is_current(zDeformedNodes_[0])) return zDeformedNodes_[0].nodes.data();
+  zDeformedNodes_[0] = {};  // the older table is freed before the new one is allocated
 
   auto mesh_pc = m_mesh;
   auto list_local = m_elem_list_;
@@ -122,10 +127,8 @@ int const* SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS
               mesh_pc.globalNodeIndex(e, q % dim, (q / dim) % dim, q / (dim * dim));
       });
 
-  zDeformedNodes_ = nodes;
-  zDeformedNodesList_ = list_on ? m_elem_list_ : vectorInt();
-  zDeformedNodesElementMajor_ = element_major;
-  return zDeformedNodes_.data();
+  zDeformedNodes_[0] = {nodes, list_on ? m_elem_list_ : vectorInt(), element_major};
+  return nodes.data();
 }
 
 template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES, physicType PHYSICS>

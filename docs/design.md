@@ -51,6 +51,12 @@ mode only, a *previous-previous* buffer. One time step is:
 `Solver::computeOneStep()` performs steps 1 and 3 for non-distributed runs; step 4 is always
 the caller's.
 
+To compute during the exchange, a distributed driver replaces step 1 by
+`Solver::computeForcesBegin()`, with the elements touching a shared node, then sends the values
+of the shared nodes and calls `Solver::computeForcesEnd()` with the other elements: they do not
+change the shared nodes. On a GPU it returns at once, and the driver receives and sums the shared
+nodes meanwhile. Available if `Solver::hasSplitForces()` (SEM acoustic and elastic, 2-D acoustic).
+
 ## Source terms
 
 `Rhs` stores the point sources of one run. For source `s`: `getElement()[s]` is the element that

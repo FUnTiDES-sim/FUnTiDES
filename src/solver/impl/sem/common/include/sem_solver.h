@@ -92,6 +92,10 @@ class SEMsolver : public Solver {
                      const bool surface_sponge, const float taper_delta) override;
 
   void computeForces(const float& dt, const int& timeSample, DataStruct& data) override;
+  bool hasSplitForces() const override { return true; }
+  /// The attenuation terms of all the elements are computed here: they go to vectors of their own.
+  void computeForcesBegin(const float& dt, const int& timeSample, DataStruct& data, const vectorInt& elements) override;
+  void computeForcesEnd(DataStruct& data, const vectorInt& elements) override;
   void updateSolutionForward(const float& dt, DataStruct& data) override;
   void updateSolutionBackward(const float& dt, DataStruct& data) override;
 
@@ -282,8 +286,9 @@ class SEMsolver : public Solver {
    * @brief Global node indices of the elements visited by the z-deformed kernels, in visiting order.
    *
    * Indexed by the position in the element list in list mode, so the kernels find the nodes of
-   * their element without first reading the list. Rebuilt only when the element list changes.
-   * @return Device pointer to zDeformedNodes_.
+   * their element without first reading the list. The tables of the last two element lists are kept,
+   * for a step computed in two parts (computeForcesBegin(), computeForcesEnd()).
+   * @return Device pointer to the table.
    */
   int const* zDeformedNodeTable(bool element_major = PHYSICS != utils::enums::physicType::kAcoustic);
 
@@ -428,14 +433,17 @@ class SEMsolver : public Solver {
 
   /// Per-element geometry for the z-deformed kernel, entry c of element e at c * nElements + e.
   vectorReal zDeformedGeom_;
-  /// Global node index of node q of the i-th visited element, at i * kPointsPerElement + q for the
-  /// team kernels (element major) and at q * nVisited + i for the one-thread-per-element kernel.
-  vectorInt zDeformedNodes_;
-  bool zDeformedNodesElementMajor_ = false;
+  /// Table returned by zDeformedNodeTable().
+  struct ZDeformedNodes {
+    /// Global node index of node q of the i-th visited element, at i * kPointsPerElement + q for the
+    /// team kernels (element major) and at q * nVisited + i for the one-thread-per-element kernel.
+    vectorInt nodes;
+    vectorInt list;  ///< Element list the table was built for; empty when built for all elements.
+    bool element_major = false;
+  };
+  std::array<ZDeformedNodes, 2> zDeformedNodes_;  ///< Last table used first.
   /// Acoustic team kernel, model on nodes: 1/rho per global node.
   vectorReal zDeformedInvRhoNodes_;
-  /// Element list zDeformedNodes_ was built for; empty when built for all elements.
-  vectorInt zDeformedNodesList_;
   /// The kBasisTableSize entries of basisTableEntry().
   vectorReal zDeformedBasisTab_;
   bool zDeformedReady_ = false;

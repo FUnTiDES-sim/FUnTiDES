@@ -93,6 +93,24 @@ inline void bind_solver_base(py::module_& m) {
            "Box and largest P velocity of the whole domain, when the model is one part of it (before compute_fe_init).")
       .def("compute_one_step", &Solver::computeOneStep, py::arg("dt"), py::arg("time_sample"), py::arg("data"))
       .def("compute_forces", &Solver::computeForces, py::arg("dt"), py::arg("time_sample"), py::arg("data"))
+      .def("has_split_forces", &Solver::hasSplitForces, "True if compute_forces_begin/end are available.")
+      .def(
+          "compute_forces_begin",
+          [](Solver& self, float dt, int time_sample, Solver::DataStruct& data,
+             const Kokkos::Experimental::python_view_type_t<vectorInt>& elements) {
+            self.computeForcesBegin(dt, time_sample, data, elements);
+          },
+          py::arg("dt"), py::arg("time_sample"), py::arg("data"), py::arg("elements"),
+          "compute_forces in two parts, to compute during the exchange of the shared nodes. First part: sources and "
+          "the listed elements (int32 view, the same at each step), here those touching a shared node.")
+      .def(
+          "compute_forces_end",
+          [](Solver& self, Solver::DataStruct& data,
+             const Kokkos::Experimental::python_view_type_t<vectorInt>& elements) {
+            self.computeForcesEnd(data, elements);
+          },
+          py::arg("data"), py::arg("elements"),
+          "Second part of compute_forces: the other elements. On a GPU, returns before the end of the computation.")
       .def("update_solution_forward", &Solver::updateSolutionForward, py::arg("dt"), py::arg("data"))
       .def("update_solution_backward", &Solver::updateSolutionBackward, py::arg("dt"), py::arg("data"))
       .def(

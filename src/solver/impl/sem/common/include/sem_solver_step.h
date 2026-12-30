@@ -99,6 +99,33 @@ void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::com
 
 template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES,
           utils::enums::physicType PHYSICS>
+void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::computeForcesBegin(
+    const float& dt, const int& timeSample, Solver::DataStruct& data, const vectorInt& elements) {
+  auto& myData = dynamic_cast<DataType&>(data);
+
+  resetGlobalVectors(m_mesh.getNumberOfNodes());
+  FENCE
+  applyRHSTerm(timeSample, dt, myData);
+  FENCE
+  if (elements.extent(0) > 0) computeElementContributionsFromList(myData, elements, elements.extent(0));
+  FENCE
+  if (attenuationEnabled_ && nSls_ > 0) {
+    computeAttenuationContributions(myData);
+    FENCE
+  }
+}
+
+template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES,
+          utils::enums::physicType PHYSICS>
+void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::computeForcesEnd(
+    Solver::DataStruct& data, const vectorInt& elements) {
+  auto& myData = dynamic_cast<DataType&>(data);
+  // No fence: the caller exchanges the shared nodes meanwhile
+  if (elements.extent(0) > 0) computeElementContributionsFromList(myData, elements, elements.extent(0));
+}
+
+template <int ORDER, typename INTEGRAL_TYPE, typename MESH_TYPE, bool IS_MODEL_ON_NODES,
+          utils::enums::physicType PHYSICS>
 void SEMsolver<ORDER, INTEGRAL_TYPE, MESH_TYPE, IS_MODEL_ON_NODES, PHYSICS>::updateSolutionForward(
     const float& dt, Solver::DataStruct& data) {
   auto& myData = dynamic_cast<DataType&>(data);
