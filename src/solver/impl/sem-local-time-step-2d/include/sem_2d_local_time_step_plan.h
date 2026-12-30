@@ -56,13 +56,17 @@ struct SEM2DLocalTimeStepPlan {
  * maximum velocity of each element, including all its nodes for a nodal model.
  * No mass or stiffness matrix is assembled and the input model is not modified.
  *
+ * extra_fine_nodes: nodes that are fine although no element of this mesh makes them so. On a
+ * part of a mesh distributed over MPI ranks: the shared nodes that belong to a fine element of
+ * another rank. Without them the ranks would not apply the same projection P.
+ *
  * @throws std::invalid_argument For a non-2-D/empty mesh, nonpositive or nonfinite
- * parameters, invalid node indices/coordinates/velocities, zero spacing, or if
+ * parameters, invalid node indices/coordinates/velocities (extra_fine_nodes included), zero spacing, or if
  * even fine_dt exceeds an element's estimate. The latter comparison allows
  * floating-point roundoff at the level boundary.
  */
 SEM2DLocalTimeStepPlan buildSEM2DLocalTimeStepPlan(const model::ModelUnstruct<float, int>& mesh, float cfl,
-                                                   float coarse_dt);
+                                                   float coarse_dt, const std::vector<int>& extra_fine_nodes = {});
 
 }  // namespace solver
 

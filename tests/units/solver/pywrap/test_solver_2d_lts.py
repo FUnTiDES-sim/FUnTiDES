@@ -222,3 +222,78 @@ def test_local_step_beyond_global_limit(narrow_model):
     with np.errstate(all="ignore"):
         q = run(glob, g, dt, 200)
     assert not np.isfinite(q).all() or np.abs(q).max() > 1e3 * np.abs(p0).max()
+
+
+@pytest.mark.parametrize("cut", ["through the fine region", "beside the fine region"])
+def test_two_parts_give_the_steps_of_the_whole_mesh(tmp_path, cut):
+    """Mesh in two parts, the shared nodes summed here as two MPI ranks would: same fields as on the whole mesh.
+
+    Beside the fine region, the shared nodes are fine on one part only: the other one needs extra_fine_nodes.
+    """
+    xs = np.concatenate([np.arange(0.0, 401.0, 100.0), [450.0, 500.0], np.arange(600.0, 1001.0, 100.0)])
+    write_grid_msh(tmp_path / "narrow.msh", xs, np.arange(0.0, 501.0, 100.0))
+    whole = Model.read_gmsh_2d(str(tmp_path / "narrow.msh"), ORDER, {10: Model.GmshAcousticMaterial(VP, 1.0)},
+                               {1: Model.BoundaryFlag.InteriorNode})
+    model = Model.ModelUnstruct_f32_i32(whole)
+    ne, n = model.get_number_of_elements(), model.get_number_of_nodes()
+    nodes = np.array([[model.global_node_index(e, i, 0, k) for k in range(ORDER + 1) for i in range(ORDER + 1)]
+                      for e in range(ne)])
+    x, z = (np.array([model.node_coord(i, a) for i in range(n)]) for a in (0, 2))
+    height, side = z[nodes].mean(axis=1), x[nodes].mean(axis=1)
+    owner = ((height > 200.0) if cut.startswith("through") else (side > 400.0)).astype(np.int32)
+
+    reference = lts_solver(model)
+    limit = global_limit(reference, n)
+    cfl, dt, steps = limit / float(element_ratios(model).min()), 1.4 * limit, 200
+    reference.configure_local_time_step(dt, cfl)
+    samples = ricker(8.0, 0.15, dt / 2, 2 * steps)
+    source = int(np.flatnonzero((side == 425.0) & (height == 150.0))[0])            # in the fine region
+    expected = run(reference, sourced_data(model, samples, source), dt, steps)
+
+    parts = [Model.extract_partition(whole, owner, r, 2) for r in range(2)]
+    models = [Model.ModelUnstruct_f32_i32(p.data) for p in parts]
+    shared = [np.asarray(p.shared_nodes[1 - r]) for r, p in enumerate(parts)]
+    solvers = [lts_solver(m) for m in models]
+
+    def add(views):
+        """Sum of the shared nodes of one view per part."""
+        values = [to_numpy(v).copy() for v in views]
+        total = values[0][shared[0]] + values[1][shared[1]]
+        for v, a, s in zip(views, values, shared):
+            a[s] = total
+            copy_to_device(v, a)
+
+    add([s.get_mass_matrix() for s in solvers])
+    fine = [np.isin(np.arange(m.get_number_of_nodes()),
+                    Solver.build_sem2d_local_time_step_plan(m, cfl, dt)["fine_nodes"]) for m in models]
+    extra = [s[fine[1 - r][shared[1 - r]] & ~fine[r][s]] for r, s in enumerate(shared)]
+    assert (sum(len(e) for e in extra) > 0) == cut.startswith("beside")
+    for s, e in zip(solvers, extra):
+        s.configure_local_time_step(dt, cfl, extra_fine_nodes=e.tolist())
+        assert set(e) <= set(s.get_local_time_step_plan()["fine_nodes"])
+    data = []
+    for r, (m, p) in enumerate(zip(models, parts)):
+        local = np.flatnonzero(np.asarray(p.elements) == source)
+        data.append(sourced_data(m, samples if local.size else 0 * samples, int(local[0]) if local.size else 0))
+    corrections = [device_array([m.get_number_of_nodes()]) for m in models]
+    for t in range(steps):
+        for s, d in zip(solvers, data):
+            s.compute_uncorrected_forces(dt, t, d)
+        add([s.get_force_vector(0) for s in solvers])
+        for s, d, c in zip(solvers, data, corrections):
+            s.compute_fine_correction(t, d, c)
+        add(corrections)
+        for s, d, c in zip(solvers, data, corrections):
+            s.add_fine_correction(c)
+            s.update_solution_forward(dt, d)
+            d.swap_wavefields()
+    assert np.abs(expected).max() > 0
+    for p, d in zip(parts, data):
+        np.testing.assert_allclose(to_numpy(d.get_current_field(0)), expected[np.asarray(p.nodes)],
+                                   atol=2e-5 * np.abs(expected).max())
+
+
+def test_extra_fine_nodes_are_checked(uniform_model):
+    solver = lts_solver(uniform_model)
+    with pytest.raises(ValueError):
+        solver.configure_local_time_step(1e-3, 1.0, extra_fine_nodes=[uniform_model.get_number_of_nodes()])

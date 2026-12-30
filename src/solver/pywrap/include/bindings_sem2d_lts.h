@@ -71,9 +71,28 @@ void bind_sem2d_lts_class(py::module_& m) {
       .def_property_readonly("order", [](const T&) { return ORDER; })
       .def_property_readonly("model_on_nodes", [](const T&) { return IS_MODEL_ON_NODES; })
       .def("configure_local_time_step", &T::configureLocalTimeStep, py::arg("coarse_dt"), py::arg("cfl") = 0.3f,
-           py::arg("nu") = 0.01f,
+           py::arg("nu") = 0.01f, py::arg("extra_fine_nodes") = std::vector<int>(),
            "Fix the macro step and build the fine/coarse partition: elements whose estimate "
-           "cfl * min GLL spacing / vp is below coarse_dt advance at coarse_dt / 2. nu in [0, 0.5].")
+           "cfl * min GLL spacing / vp is below coarse_dt advance at coarse_dt / 2. nu in [0, 0.5]. "
+           "extra_fine_nodes: on a part of a distributed mesh, the shared nodes that are fine on another rank.")
+      .def(
+          "compute_uncorrected_forces",
+          [](T& self, float dt, int time_sample, Solver::DataStruct& data) {
+            self.computeUncorrectedForces(dt, time_sample, data);
+          },
+          py::arg("dt"), py::arg("time_sample"), py::arg("data"),
+          "compute_forces in two parts, for a mesh distributed over MPI ranks. First part: get_force_vector() becomes "
+          "R = K u - F_n; sum it over the ranks.")
+      .def(
+          "compute_fine_correction",
+          [](T& self, int time_sample, Solver::DataStruct& data, PyView correction) {
+            self.computeFineCorrection(time_sample, data, correction);
+          },
+          py::arg("time_sample"), py::arg("data"), py::arg("correction"),
+          "Second part: correction = -a dt^2 K P M^-1 R and fine source samples (overwritten); sum it over the ranks.")
+      .def(
+          "add_fine_correction", [](T& self, PyView correction) { self.addFineCorrection(correction); },
+          py::arg("correction"), "Force vector += correction, then call update_solution_forward.")
       .def("set_precomputed_support_metric", &T::setPrecomputedSupportMetric, py::arg("enabled"))
       .def(
           "get_local_time_step_plan", [](const T& self) { return sem2dLtsPlanToDict(self.getLocalTimeStepPlan()); },
@@ -83,12 +102,12 @@ void bind_sem2d_lts_class(py::module_& m) {
           py::arg("field"), py::arg("result"), "result = K field (free-surface rows and columns projected out).")
       .def(
           "apply_fine_support_stiffness",
-          [](T& self, PyView field, PyView result) { self.applyFineSupportStiffness(field, result); },
-          py::arg("field"), py::arg("result"))
+          [](T& self, PyView field, PyView result) { self.applyFineSupportStiffness(field, result); }, py::arg("field"),
+          py::arg("result"))
       .def(
           "apply_effective_stiffness",
-          [](T& self, PyView field, PyView result) { self.applyEffectiveStiffness(field, result); },
-          py::arg("field"), py::arg("result"), "result = B field, B = K - a dt^2 K P M^-1 K.")
+          [](T& self, PyView field, PyView result) { self.applyEffectiveStiffness(field, result); }, py::arg("field"),
+          py::arg("result"), "result = B field, B = K - a dt^2 K P M^-1 K.")
       .def(
           "initialize_previous_field",
           [](T& self, SEMsolverDataAcoustic& data, std::optional<PyView> velocity) {
@@ -134,16 +153,20 @@ inline void bind_sem2d_local_time_step(py::module_& m) {
         bool const on_nodes = model_location == utils::enums::modelLocationType::kOnNodes;
         switch (order) {
 #if MAX_SOLVER_ACOUSTIC_ORDER >= 1
-          case 1: return make_sem2d_lts<1>(on_nodes);
+          case 1:
+            return make_sem2d_lts<1>(on_nodes);
 #endif
 #if MAX_SOLVER_ACOUSTIC_ORDER >= 2
-          case 2: return make_sem2d_lts<2>(on_nodes);
+          case 2:
+            return make_sem2d_lts<2>(on_nodes);
 #endif
 #if MAX_SOLVER_ACOUSTIC_ORDER >= 3
-          case 3: return make_sem2d_lts<3>(on_nodes);
+          case 3:
+            return make_sem2d_lts<3>(on_nodes);
 #endif
 #if MAX_SOLVER_ACOUSTIC_ORDER >= 4
-          case 4: return make_sem2d_lts<4>(on_nodes);
+          case 4:
+            return make_sem2d_lts<4>(on_nodes);
 #endif
           default:
             throw std::invalid_argument("create_local_time_step_solver_2d: order " + std::to_string(order) +

@@ -11,7 +11,7 @@
 namespace solver {
 
 SEM2DLocalTimeStepPlan buildSEM2DLocalTimeStepPlan(const model::ModelUnstruct<float, int>& mesh, float cfl,
-                                                   float coarse_dt) {
+                                                   float coarse_dt, const std::vector<int>& extra_fine_nodes) {
   if (mesh.getDimension() != 2 || mesh.getOrder() < 1 || mesh.getOrder() > MAX_GLL_ORDER ||
       mesh.getNumberOfElements() < 1 || mesh.getNumberOfNodes() < 1)
     throw std::invalid_argument("SEM2D LTS plan: a nonempty 2-D GLL mesh is required");
@@ -84,6 +84,10 @@ SEM2DLocalTimeStepPlan buildSEM2DLocalTimeStepPlan(const model::ModelUnstruct<fl
     bool const fine = coarse_dt > dt * tolerance;
     (fine ? plan.fine_elements : plan.coarse_elements).push_back(e);
     for (int q = 0; q < npe; ++q) (fine ? fine_node : coarse_node)[h_nodes(e, q)] = true;
+  }
+  for (int n : extra_fine_nodes) {
+    if (n < 0 || n >= n_node) throw std::invalid_argument("SEM2D LTS plan: invalid extra fine node");
+    fine_node[n] = true;
   }
   for (int n = 0; n < n_node; ++n) {
     if (fine_node[n]) {

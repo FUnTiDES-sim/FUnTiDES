@@ -220,6 +220,34 @@ Tests : `tests/units/solver/pywrap/test_solver_2d_lts.py`.
 
 Les maillages de ces tests sont des grilles MSH 2.2 écrites par le test.
 
+### Maillage réparti entre rangs MPI
+
+Un grand pas comporte deux assemblages : `R = K u - F`, puis la correction fine calculée à partir de `R`. Les nœuds
+partagés entre rangs sont donc sommés deux fois. `sum_shared` désigne cette somme (dans makutu :
+`SharedNodeComm.sync_accumulate`) :
+
+```python
+solver.compute_fe_init(model)                       # partie locale du maillage
+sum_shared(solver.get_mass_matrix()); sum_shared(solver.get_damping_matrix(0))
+solver.configure_local_time_step(dt, cfl, extra_fine_nodes=extra)
+for n in range(n_steps):
+    solver.compute_uncorrected_forces(dt, n, data)
+    sum_shared(solver.get_force_vector(0))
+    solver.compute_fine_correction(n, data, correction)
+    sum_shared(correction)
+    solver.add_fine_correction(correction)
+    solver.update_solution_forward(dt, data)
+    data.swap_wavefields()
+```
+
+`extra` : nœuds partagés qui appartiennent à un élément à petit pas d'un autre rang (à partir de `fine_nodes` de
+`build_sem2d_local_time_step_plan` sur chaque rang). Sans eux, les rangs n'appliquent pas la même projection `P` et le
+calcul peut diverger. Tous les rangs utilisent les mêmes `dt`, `cfl` et `nu`.
+
+Limites : `compute_forces`, `apply_effective_stiffness` et `discrete_energy` ne voient que les éléments locaux ; pas
+de calcul pendant l'échange ; un découpage en parts de même nombre d'éléments ne répartit pas le travail de la
+correction fine.
+
 ## Tests
 
 Le binaire `sem_2d_local_time_step_plan_test` vérifie les cas homogènes, le

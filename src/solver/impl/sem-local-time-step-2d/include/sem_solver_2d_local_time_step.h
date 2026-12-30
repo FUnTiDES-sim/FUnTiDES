@@ -5,6 +5,7 @@
 #include <functional>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include "sem_2d_local_time_step_plan.h"
 #include "sem_solver_2d.h"
@@ -33,9 +34,17 @@ namespace solver {
  *
  * Rigid walls, homogeneous free surfaces and first-order absorbing boundaries are supported.
  * Diagonal damping D uses the centered derivative D (u_next-u_prev)/(2 dt).
- * Sponge, adjoint and distributed runs are rejected. The plan's
+ * Sponge and adjoint runs are rejected. The plan's
  * geometric CFL estimate does NOT certify the spectrum of M^-1 B: choose a safe
  * step and validate the configuration. Reinitialize after model/geometry changes.
+ *
+ * Mesh distributed over MPI ranks: the step has two assemblies, so the nodes shared by the ranks are
+ * summed twice. The caller sums the mass and damping matrices after computeFEInit, gives the shared
+ * nodes that are fine on another rank to configureLocalTimeStep, then at each step:
+ *   computeUncorrectedForces(dt, n, data);         sum the force vector over the ranks
+ *   computeFineCorrection(n, data, correction);    sum correction over the ranks
+ *   addFineCorrection(correction);  updateSolutionForward(dt, data);
+ * computeForces, applyEffectiveStiffness and discreteEnergy only see the local elements.
  *
  * Kernel launchers are public for nvcc extended-lambda compatibility. Each template
  * instantiation lives in one generated translation unit, as for SEMsolver2D.
@@ -55,7 +64,9 @@ class SEMsolver2DLocalTimeStep : public SEMsolver2D<ORDER, IS_MODEL_ON_NODES> {
 
   /// Select a fixed macro step and build its fine/coarse partition. nu is in [0, 0.5].
   /// nu=0 is the original, unstabilized LTS scheme; default nu=0.01 adds stabilization.
-  void configureLocalTimeStep(float coarse_dt, float cfl = 0.3f, float nu = 0.01f);
+  /// extra_fine_nodes: see buildSEM2DLocalTimeStepPlan (mesh distributed over MPI ranks).
+  void configureLocalTimeStep(float coarse_dt, float cfl = 0.3f, float nu = 0.01f,
+                              const std::vector<int>& extra_fine_nodes = {});
 
   /// Correction kernel with the geometric factors of the support elements precomputed at
   /// configuration (default), or recomputed at each step as the global stiffness of sem2d
@@ -80,7 +91,10 @@ class SEMsolver2DLocalTimeStep : public SEMsolver2D<ORDER, IS_MODEL_ON_NODES> {
 
   /// In place: r <- r - a dt^2 K P M^-1 r (fine-region correction of a residual r, for
   /// instance K u - F). Public only because nvcc requires public kernel launchers.
-  void applyFineCorrection(const vectorReal& residual);
+  void applyFineCorrection(const vectorReal& residual) { accumulateFineCorrection(residual, residual); }
+
+  /// result <- result - a dt^2 K P M^-1 residual; result can be the residual itself.
+  void accumulateFineCorrection(const vectorReal& residual, const vectorReal& result);
 
   /// Set the previous field at t=-dt from current u0 and optional initial velocity:
   /// u_prev = u0 - dt v0 - dt^2 M^-1 (B u0 + D v0) / 2. Empty velocity means zero velocity.
@@ -93,6 +107,14 @@ class SEMsolver2DLocalTimeStep : public SEMsolver2D<ORDER, IS_MODEL_ON_NODES> {
   /// R = K u - F_n, source samples 2n - 1, 2n, 2n + 1 at the fine step (see the class notes).
   /// @throws std::out_of_range If a source has no sample 2n + 1.
   void computeForces(const float& dt, const int& timeSample, Solver::DataStruct& data) override;
+
+  /// First part of computeForces: the force vector becomes R = K u - F_n.
+  void computeUncorrectedForces(float dt, int timeSample, Solver::DataStruct& data);
+  /// Second part: correction = -P (Fbar - F_n) / 2 - a dt^2 K P M^-1 R (overwritten), R being the
+  /// force vector, already summed over the ranks. correction has one entry per node.
+  void computeFineCorrection(int timeSample, Solver::DataStruct& data, const vectorReal& correction);
+  /// Force vector += correction, after its sum over the ranks.
+  void addFineCorrection(const vectorReal& correction);
   /// The fine correction needs the assembled forces: no computation in two parts.
   bool hasSplitForces() const override { return false; }
   /// @throws std::runtime_error Always, see hasSplitForces().
@@ -130,9 +152,9 @@ class SEMsolver2DLocalTimeStep : public SEMsolver2D<ORDER, IS_MODEL_ON_NODES> {
   /// Internal launcher: precomputes w alpha B at the quadrature points of the support elements.
   void buildSupportMetric();
 
-  /// Internal launcher: force -= P (Fbar - F_n) / 2 on the fine nodes for the macro step n.
+  /// Internal launcher: result -= P (Fbar - F_n) / 2 on the fine nodes for the macro step n.
   /// Public only because nvcc requires public kernel launchers.
-  void applyFineSourceAverage(int macro_step, const DataType& data);
+  void applyFineSourceAverage(int macro_step, const DataType& data, const vectorReal& result);
 
  private:
   void requireInitialized() const {
@@ -153,9 +175,9 @@ class SEMsolver2DLocalTimeStep : public SEMsolver2D<ORDER, IS_MODEL_ON_NODES> {
   MeshType mesh_;
   SEM2DLocalTimeStepPlan plan_{};
   vectorInt fine_nodes_, support_elements_;
-  vectorInt fine_mask_;            // 1 on the fine nodes (projection P), 0 elsewhere
-  vectorInt surface_elements_;     // 1 for the elements with a free-surface node
-  vectorReal fine_acceleration_;   // M^-1 K u on the fine nodes, zero elsewhere (set at configuration)
+  vectorInt fine_mask_;           // 1 on the fine nodes (projection P), 0 elsewhere
+  vectorInt surface_elements_;    // 1 for the elements with a free-surface node
+  vectorReal fine_acceleration_;  // M^-1 K u on the fine nodes, zero elsewhere (set at configuration)
   vectorReal energy_force_;
   // w_q alpha_q B_q (B in Voigt order xi xi, eta eta, xi eta) of the fine support elements,
   // index (item * kPointsPerElement + q) * 3 + c
@@ -220,11 +242,12 @@ void SEMsolver2DLocalTimeStep<ORDER, IS_MODEL_ON_NODES>::computeFEInit(model::Mo
 }
 
 template <int ORDER, bool IS_MODEL_ON_NODES>
-void SEMsolver2DLocalTimeStep<ORDER, IS_MODEL_ON_NODES>::configureLocalTimeStep(float coarse_dt, float cfl, float nu) {
+void SEMsolver2DLocalTimeStep<ORDER, IS_MODEL_ON_NODES>::configureLocalTimeStep(
+    float coarse_dt, float cfl, float nu, const std::vector<int>& extra_fine_nodes) {
   requireInitialized();
   if (!std::isfinite(nu) || nu < 0 || nu > 0.5f)
     throw std::invalid_argument("SEM2D LTS: stabilization nu must be in [0, 0.5]");
-  auto next_plan = buildSEM2DLocalTimeStepPlan(mesh_, cfl, coarse_dt);
+  auto next_plan = buildSEM2DLocalTimeStepPlan(mesh_, cfl, coarse_dt, extra_fine_nodes);
   vectorInt nodes("SEM2D LTS fine nodes", next_plan.fine_nodes.size());
   vectorInt support("SEM2D LTS support elements", next_plan.fine_support_elements.size());
   auto h_nodes = Kokkos::create_mirror_view(nodes);
@@ -235,10 +258,11 @@ void SEMsolver2DLocalTimeStep<ORDER, IS_MODEL_ON_NODES>::configureLocalTimeStep(
   Kokkos::deep_copy(support, h_support);
   double const delta = 1.0 + nu / 4.0;
   correction_factor_ = static_cast<float>((2 * delta * delta - 1) / (16 * delta * delta) * coarse_dt * coarse_dt);
-  Kokkos::deep_copy(fine_acceleration_, 0.f);   // only the fine nodes are written afterwards
+  Kokkos::deep_copy(fine_acceleration_, 0.f);  // only the fine nodes are written afterwards
   vectorInt mask("SEM2D LTS fine mask", mesh_.getNumberOfNodes());
   Kokkos::parallel_for(
-      "SEM2D LTS fine mask", Kokkos::RangePolicy<>(0, nodes.extent(0)), KOKKOS_LAMBDA(int const j) { mask(nodes(j)) = 1; });
+      "SEM2D LTS fine mask", Kokkos::RangePolicy<>(0, nodes.extent(0)),
+      KOKKOS_LAMBDA(int const j) { mask(nodes(j)) = 1; });
   FENCE
   plan_ = std::move(next_plan);
   fine_nodes_ = nodes;
@@ -334,7 +358,8 @@ void SEMsolver2DLocalTimeStep<ORDER, IS_MODEL_ON_NODES>::applyEffectiveStiffness
 }
 
 template <int ORDER, bool IS_MODEL_ON_NODES>
-void SEMsolver2DLocalTimeStep<ORDER, IS_MODEL_ON_NODES>::applyFineCorrection(const vectorReal& result) {
+void SEMsolver2DLocalTimeStep<ORDER, IS_MODEL_ON_NODES>::accumulateFineCorrection(const vectorReal& residual,
+                                                                                  const vectorReal& result) {
   requireConfigured();
   if (plan_.fine_nodes.empty()) return;
   // fine_acceleration_ is zero outside the fine nodes since configureLocalTimeStep
@@ -345,10 +370,10 @@ void SEMsolver2DLocalTimeStep<ORDER, IS_MODEL_ON_NODES>::applyFineCorrection(con
   Kokkos::parallel_for(
       "SEM2D LTS project fine acceleration", Kokkos::RangePolicy<>(0, nodes.extent(0)), KOKKOS_LAMBDA(int const j) {
         int const i = nodes(j);
-        if (!mesh.isFreeSurface(i)) acceleration(i) = result(i) / mass(i);
+        if (!mesh.isFreeSurface(i)) acceleration(i) = residual(i) / mass(i);
       });
   FENCE
-  // r - a dt^2 K P M^-1 r: the restricted assembly subtracts directly into result
+  // The restricted assembly subtracts a dt^2 K P M^-1 r directly into result
   if (precomputed_support_metric_)
     subtractFineSupportStiffness(acceleration, result, correction_factor_);
   else
@@ -471,30 +496,63 @@ void SEMsolver2DLocalTimeStep<ORDER, IS_MODEL_ON_NODES>::initializePreviousField
 template <int ORDER, bool IS_MODEL_ON_NODES>
 void SEMsolver2DLocalTimeStep<ORDER, IS_MODEL_ON_NODES>::computeForces(const float& dt, const int& timeSample,
                                                                        Solver::DataStruct& data) {
+  computeUncorrectedForces(dt, timeSample, data);  // R = K u - F_n
+  auto& acoustic = dynamic_cast<DataType&>(data);
+  auto force = this->getForceVector(0);
+  applyFineCorrection(force);  // R - a dt^2 K P M^-1 R
+  applyFineSourceAverage(timeSample, acoustic, force);
+}
+
+template <int ORDER, bool IS_MODEL_ON_NODES>
+void SEMsolver2DLocalTimeStep<ORDER, IS_MODEL_ON_NODES>::computeUncorrectedForces(float dt, int timeSample,
+                                                                                  Solver::DataStruct& data) {
   auto& acoustic = dynamic_cast<DataType&>(data);
   validateStep(dt, acoustic);
   auto force = this->getForceVector(0);
   applyStiffness(acoustic.getCurrentField(0), force);  // K u
-  bool const sourced = acoustic.getRhsElement().extent(0) != 0;
-  if (sourced) {
+  if (acoustic.getRhsElement().extent(0) != 0) {
     if (timeSample < 0 || static_cast<size_t>(2 * timeSample + 1) >= acoustic.getRhsTerm(0).extent(1))
       throw std::out_of_range("SEM2D LTS: the source needs samples up to 2 n + 1 at the fine step dt/2");
     Base::applyRHSTerm(2 * timeSample, dt, acoustic);  // R = K u - F_n
     FENCE
   }
-  applyFineCorrection(force);  // R - a dt^2 K P M^-1 R
-  if (sourced && !plan_.fine_nodes.empty()) applyFineSourceAverage(timeSample, acoustic);
 }
 
 template <int ORDER, bool IS_MODEL_ON_NODES>
-void SEMsolver2DLocalTimeStep<ORDER, IS_MODEL_ON_NODES>::applyFineSourceAverage(int macro_step,
-                                                                                const DataType& data) {
+void SEMsolver2DLocalTimeStep<ORDER, IS_MODEL_ON_NODES>::computeFineCorrection(int timeSample, Solver::DataStruct& data,
+                                                                               const vectorReal& correction) {
+  auto& acoustic = dynamic_cast<DataType&>(data);
+  requireConfigured();
+  validateData(acoustic);
+  auto force = this->getForceVector(0);
+  validateFields(force, correction);
+  Kokkos::deep_copy(correction, 0.f);
+  accumulateFineCorrection(force, correction);
+  applyFineSourceAverage(timeSample, acoustic, correction);
+}
+
+template <int ORDER, bool IS_MODEL_ON_NODES>
+void SEMsolver2DLocalTimeStep<ORDER, IS_MODEL_ON_NODES>::addFineCorrection(const vectorReal& correction) {
+  requireConfigured();
+  auto force = this->getForceVector(0);
+  validateFields(correction, force);
+  Kokkos::parallel_for(
+      "SEM2D LTS add fine correction", Kokkos::RangePolicy<>(0, mesh_.getNumberOfNodes()),
+      KOKKOS_LAMBDA(int const i) { force(i) += correction(i); });
+  FENCE
+}
+
+template <int ORDER, bool IS_MODEL_ON_NODES>
+void SEMsolver2DLocalTimeStep<ORDER, IS_MODEL_ON_NODES>::applyFineSourceAverage(int macro_step, const DataType& data,
+                                                                                const vectorReal& result) {
+  if (data.getRhsElement().extent(0) == 0 || plan_.fine_nodes.empty()) return;
+  if (macro_step < 0 || static_cast<size_t>(2 * macro_step + 1) >= data.getRhsTerm(0).extent(1))
+    throw std::out_of_range("SEM2D LTS: the source needs samples up to 2 n + 1 at the fine step dt/2");
   auto const rhs_element = data.getRhsElement();
   auto const rhs_term = data.getRhsTerm(0);
   auto const rhs_weights = data.getRhsWeights(0);
   auto mesh = mesh_;
   auto mask = fine_mask_;
-  auto force = this->getForceVector(0);
   int const k = 2 * macro_step;
   int const n = rhs_element.extent(0) * kPointsPerElement;
   Kokkos::parallel_for(
@@ -505,7 +563,7 @@ void SEMsolver2DLocalTimeStep<ORDER, IS_MODEL_ON_NODES>::applyFineSourceAverage(
         if (!mask(node)) return;
         float const before = k > 0 ? rhs_term(i, k - 1) : 0.f;  // causal source: zero before t = 0
         float const average = 0.5f * (rhs_term(i, k + 1) + before);
-        ATOMICADD(force(node), -0.5f * (average - rhs_term(i, k)) * rhs_weights(i, l));
+        ATOMICADD(result(node), -0.5f * (average - rhs_term(i, k)) * rhs_weights(i, l));
       });
   FENCE
 }
