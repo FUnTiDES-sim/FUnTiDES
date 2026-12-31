@@ -2,6 +2,16 @@
 # Compilation flags
 #-------------------------------------------------------------------
 
+# Default build type: without one, the host code is compiled without optimisation (the CUDA code is not
+# concerned, which hides the problem). Not for coverage, which needs unoptimised code, nor for the
+# generators that choose the type at build time.
+get_property(_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(NOT CMAKE_BUILD_TYPE AND NOT _multi_config AND NOT ENABLE_COVERAGE)
+  message(STATUS "CMAKE_BUILD_TYPE not set, using Release")
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type: Debug, Release, RelWithDebInfo or MinSizeRel" FORCE)
+endif()
+unset(_multi_config)
+
 # use kokkos native architecture instead of -march=native to avoid issues on mac arm systems.
 set( Kokkos_ARCH_NATIVE ON CACHE BOOL "Enable Kokkos native architecture" FORCE )
 
